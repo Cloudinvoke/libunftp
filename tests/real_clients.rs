@@ -604,3 +604,63 @@ async fn plain_clients_and_wget_restart() {
     .await;
     assert_eq!(std::fs::read(destination).unwrap(), CONTENT.as_bytes());
 }
+
+// A real client must keep its control connection synchronized after denied transfers.
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires Python 3"]
+async fn python_storage_permissions() {
+    let server = common::permissions::server().await;
+    run(
+        "python3",
+        &[
+            "-c",
+            r#"
+import ftplib, io, sys
+host, port = sys.argv[1], int(sys.argv[2])
+def connect(user):
+    f = ftplib.FTP()
+    f.connect(host, port, timeout=10)
+    f.login(user, 'test')
+    return f
+def denied(f, action):
+    try: action()
+    except ftplib.error_perm as e: assert str(e).startswith('550'), str(e)
+    else: raise AssertionError('operation unexpectedly allowed')
+    assert f.voidcmd('NOOP').startswith('200')
+f = connect('read')
+b = io.BytesIO(); assert f.retrbinary('RETR payload', b.write).startswith('226')
+assert b.getvalue() == b'original'
+assert 'payload' in f.nlst()
+assert f.size('payload') == 8
+denied(f, lambda: f.retrbinary('RETR /outside', lambda b: None))
+for cmd in ['STOR payload', 'APPE payload']:
+    denied(f, lambda cmd=cmd: f.storbinary(cmd, io.BytesIO(b'bad')))
+denied(f, lambda: f.storbinary('STOR payload', io.BytesIO(b'bad'), rest=2))
+f.quit()
+f = connect('write')
+denied(f, lambda: f.size('payload'))
+assert f.storbinary('APPE payload', io.BytesIO(b'+append')).startswith('226')
+assert f.storbinary('STOR resume', io.BytesIO(b'abcdef')).startswith('226')
+assert f.storbinary('STOR resume', io.BytesIO(b'XYZ'), rest=3).startswith('226')
+f.rename('resume', 'renamed')
+denied(f, lambda: f.retrbinary('RETR payload', lambda b: None))
+f.quit()
+f = connect('list')
+assert 'payload' in f.nlst()
+assert list(f.mlsd())
+assert f.sendcmd('STAT /').startswith('200')
+denied(f, lambda: f.size('payload'))
+f.quit()
+f = connect('none')
+for cmd in ['LIST', 'NLST', 'MLSD']:
+    denied(f, lambda cmd=cmd: f.retrlines(cmd, lambda line: None))
+f.quit()
+"#,
+            &server.addr.ip().to_string(),
+            &server.addr.port().to_string(),
+        ],
+    )
+    .await;
+    assert_eq!(std::fs::read(server.root.0.join("home/payload")).unwrap(), b"original+append");
+    assert_eq!(std::fs::read(server.root.0.join("home/renamed")).unwrap(), b"abcXYZ");
+}

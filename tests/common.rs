@@ -68,9 +68,10 @@ impl TestServer {
         Self::serve(root, server).await
     }
 
-    pub async fn serve<S>(root: TempRoot, server: Server<S, DefaultUser>) -> Self
+    pub async fn serve<S, U>(root: TempRoot, server: Server<S, U>) -> Self
     where
-        S: unftp_core::storage::StorageBackend<DefaultUser> + 'static,
+        S: unftp_core::storage::StorageBackend<U> + 'static,
+        U: unftp_core::auth::UserDetail + 'static,
         S::Metadata: 'static,
     {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -192,3 +193,6 @@ impl Authenticator for TestAuthenticator {
         };
     }
 }
+
+#[path = "common/permissions.rs"]
+pub mod permissions;

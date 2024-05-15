@@ -1,4 +1,4 @@
-//! The RFC 959 Status (`STAT`) command
+//! The [RFC 959 Status (`STAT`) command](https://www.rfc-editor.org/rfc/rfc959#section-4.1.3).
 //
 // This command shall cause a status response to be sent over
 // the control connection in the form of a reply.  The command
@@ -27,7 +27,7 @@ use crate::{
             handler::{CommandContext, CommandHandler},
         },
     },
-    storage::{Error, ErrorKind, Metadata, StorageBackend},
+    storage::{Metadata, StorageBackend},
 };
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -98,8 +98,10 @@ where
                             }
                         }
                         Err(e) => {
+                            // Preserve PermissionDenied so refused listings receive RFC 959's
+                            // 550 ("File unavailable"), rather than a transient local error.
                             slog::info!(logger, "STAT: Failure listing file or directory {:?}", path_str);
-                            if let Err(err) = tx_fail.send(ControlChanMsg::StorageError(Error::new(ErrorKind::LocalError, e))).await {
+                            if let Err(err) = tx_fail.send(ControlChanMsg::StorageError(e)).await {
                                 slog::warn!(logger, "STAT: Could not send internal message to notify of STAT failure: {}", err);
                             }
                         }
