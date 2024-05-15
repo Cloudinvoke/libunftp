@@ -17,6 +17,7 @@ use super::{
     session::SharedSession,
     tls::FtpsConfig,
 };
+use crate::server::storage_permissions::RestrictingVfs;
 use crate::{
     auth::UserDetail,
     metrics,
@@ -39,7 +40,7 @@ where
     pub user: Arc<Option<User>>,
     pub socket: TcpStream,
     pub control_msg_tx: Sender<ControlChanMsg>,
-    pub storage: Arc<Storage>,
+    pub storage: Arc<RestrictingVfs<Storage>>,
     pub cwd: PathBuf,
     pub tls_policy: DataTlsPolicy,
     pub logger: slog::Logger,
@@ -277,7 +278,11 @@ where
         };
 
         // Get current file size, or 0 if file doesn't exist
-        let start_pos = match self.storage.metadata((*self.user).as_ref().unwrap(), &path).await {
+        let start_pos = match self
+            .storage
+            .operation_metadata((*self.user).as_ref().unwrap(), &path, unftp_core::auth::StoragePermissions::PUT)
+            .await
+        {
             Ok(meta) => meta.len(),
             Err(_) => 0,
         };
@@ -442,7 +447,11 @@ where
                     // is unavailable (dangling or outside the root) is left out, as MLST answers 550
                     // for it, without failing the rest of the listing.
                     let metadata = if file_info.metadata.is_symlink() {
-                        match self.storage.metadata((*self.user).as_ref().unwrap(), path.join(name)).await {
+                        match self
+                            .storage
+                            .operation_metadata((*self.user).as_ref().unwrap(), path.join(name), unftp_core::auth::StoragePermissions::LIST)
+                            .await
+                        {
                             Ok(target) => target,
                             Err(err) => {
                                 slog::debug!(self.logger, "MLSD: leaving out symlink {:?} with an unavailable target: {}", filename, err);

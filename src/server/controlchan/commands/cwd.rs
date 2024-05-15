@@ -43,7 +43,7 @@ where
     #[tracing_attributes::instrument]
     async fn handle(&self, args: CommandContext<Storage, User>) -> Result<Reply, ControlChanError> {
         let mut session = args.session.lock().await;
-        let storage: Arc<Storage> = Arc::clone(&session.storage);
+        let storage = Arc::clone(&session.storage);
         let path = session.cwd.join(self.path.clone());
         let tx_success = args.tx_control_chan.clone();
         let tx_fail = args.tx_control_chan.clone();

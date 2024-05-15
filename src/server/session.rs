@@ -7,6 +7,7 @@ use crate::options::FtpsSessionReuse;
 use crate::server::chancomms::DataChanRequest;
 use crate::server::failed_logins::FailedLoginsCache;
 use crate::server::ftpserver::options::SharedBinder;
+use crate::server::storage_permissions::RestrictingVfs;
 use crate::server::switchboard::SocketAddrPair;
 use crate::server::switchboard::SwitchboardKey;
 use std::{
@@ -98,7 +99,7 @@ where
     // The username used to log in. None if not logged in.
     pub username: Option<String>,
     // The storage back-end instance.
-    pub storage: Arc<Storage>,
+    pub storage: Arc<RestrictingVfs<Storage>>,
     // The control loop uses this to send commands to the data loop
     pub data_cmd_tx: Option<Sender<DataChanRequest>>,
     // The data loop uses this receive messages from the control loop
@@ -157,7 +158,7 @@ where
             trace_id: TraceId::new(),
             user: Arc::new(None),
             username: None,
-            storage,
+            storage: Arc::new(RestrictingVfs::new(storage)),
             data_cmd_tx: None,
             data_cmd_rx: None,
             data_abort_tx: None,

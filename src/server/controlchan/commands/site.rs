@@ -29,7 +29,7 @@ impl Site {
         Storage::Metadata: Metadata,
     {
         let session = context.session.lock().await;
-        let site = SiteCommandContext::new(self.command.clone(), self.arguments.clone(), session.storage.clone())
+        let site = SiteCommandContext::new(self.command.clone(), self.arguments.clone(), session.storage.inner())
             .with_user(session.user.clone())
             .with_cwd(session.cwd.clone())
             .with_source_ip(session.client_addr().ip())

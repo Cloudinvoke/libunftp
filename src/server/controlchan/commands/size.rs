@@ -44,7 +44,7 @@ where
     async fn handle(&self, args: CommandContext<Storage, User>) -> Result<Reply, ControlChanError> {
         let session = args.session.lock().await;
         let user = session.user.clone();
-        let storage: Arc<Storage> = Arc::clone(&session.storage);
+        let storage = Arc::clone(&session.storage);
         let path = session.cwd.join(self.path.clone());
         drop(session);
 
