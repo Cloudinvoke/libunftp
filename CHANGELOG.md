@@ -1,5 +1,12 @@
 # Changelog
 
+### Unreleased
+
+- [#610](https://github.com/Cloudinvoke/libunftp/pull/610) Fix proxy protocol mode using the load balancer's
+  address instead of the client address from the PROXY header. The JSON-file authenticator's
+  `allowed_ip_ranges` now match client addresses rather than the load balancer's.
+  Thanks to [@abeljouve](https://github.com/abeljouve).
+
 ### libunftp 0.25.1
 
 - [#607](https://github.com/Cloudinvoke/libunftp/pull/607) Keep the control connection open after

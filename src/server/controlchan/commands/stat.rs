@@ -63,7 +63,7 @@ where
                     format!("sbe: {}", session.storage.name()),
                     format!("authenticator: {}", args.auth_pipeline.name()),
                     format!("user: {}", session.username.as_ref().unwrap()),
-                    format!("client addr: {}", session.source),
+                    format!("client addr: {}", session.client_addr()),
                     format!("ftps configured: {}", args.tls_configured),
                     format!("cmd channel in tls mode: {}", session.cmd_tls),
                     format!("data channel in tls mode: {}", session.data_tls),

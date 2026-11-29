@@ -161,9 +161,7 @@ where
         session = session.binder(b);
     }
 
-    let mut logger = logger.new(
-        slog::o!("trace-id" => format!("{}", session.trace_id), "source" => format!("{}", session.control_connection.map(|p| p.source).unwrap_or(session.source))),
-    );
+    let mut logger = logger.new(slog::o!("trace-id" => format!("{}", session.trace_id), "source" => format!("{}", session.client_addr())));
 
     let shared_session: SharedSession<Storage, User> = Arc::new(Mutex::new(session));
 

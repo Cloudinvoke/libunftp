@@ -59,7 +59,7 @@ async fn connect() -> TcpStream {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn test_authenticator_receives_client_ip_from_proxy_header() {
+async fn test_proxy_header_client_ip_reaches_auth_and_stat() {
     tokio::spawn(run_in_proxy_protocol_mode());
 
     let mut stream = connect().await;
@@ -75,4 +75,11 @@ async fn test_authenticator_receives_client_ip_from_proxy_header() {
 
     let expected: IpAddr = CLIENT_IP.parse().unwrap();
     assert_eq!(*SEEN_SOURCE_IPS.lock().await, vec![expected]);
+
+    send_to_server("STAT\r\n", &stream).await;
+    let mut reply = String::new();
+    while !reply.contains("\r\n211 ") {
+        reply.push_str(read_from_server(&mut buffer, &stream).await);
+    }
+    assert!(reply.contains(&format!("client addr: {CLIENT_IP}:51234\r\n")), "unexpected STAT reply: {reply}");
 }
