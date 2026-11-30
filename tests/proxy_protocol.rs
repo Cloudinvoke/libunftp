@@ -9,6 +9,7 @@ use lazy_static::lazy_static;
 use libunftp::ServerBuilder;
 use std::net::IpAddr;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 use tokio::sync::Mutex;
@@ -78,8 +79,13 @@ async fn test_proxy_header_client_ip_reaches_auth_and_stat() {
 
     send_to_server("STAT\r\n", &stream).await;
     let mut reply = String::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     while !reply.contains("\r\n211 ") {
-        reply.push_str(read_from_server(&mut buffer, &stream).await);
+        let chunk = tokio::time::timeout_at(deadline, read_from_server(&mut buffer, &stream))
+            .await
+            .unwrap_or_else(|_| panic!("timed out waiting for the end of the STAT reply: {reply}"));
+        assert!(!chunk.is_empty(), "connection closed before the end of the STAT reply: {reply}");
+        reply.push_str(chunk);
     }
     assert!(reply.contains(&format!("client addr: {CLIENT_IP}:51234\r\n")), "unexpected STAT reply: {reply}");
 }
