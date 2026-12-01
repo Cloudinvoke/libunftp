@@ -4,7 +4,7 @@
 
 use std::{io, path::Path, sync::Arc};
 
-use tokio::{sync::mpsc, task::spawn_blocking};
+use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 
 /// Exact copy of tokio::fs::asyncify
@@ -13,7 +13,7 @@ where
     F: FnOnce() -> io::Result<T> + Send + 'static,
     T: Send + 'static,
 {
-    match spawn_blocking(f).await {
+    match tokio::task::spawn_blocking(f).await {
         Ok(res) => res,
         Err(_) => Err(io::Error::other("background task failed")),
     }
@@ -48,17 +48,21 @@ pub fn read_dir(root: Arc<cap_std::fs::Dir>, path: impl AsRef<Path>) -> Receiver
 
     let path = path.as_ref().to_owned();
     let (tx, rx) = mpsc::channel(CHUNKSIZE);
-    tokio::spawn(spawn_blocking(move || {
+    tokio::task::spawn_blocking(move || {
         let r = root.read_dir(path);
         match r {
             Ok(rd) => {
                 for entry in rd {
-                    tx.blocking_send(entry).unwrap()
+                    if let Err(_e) = tx.blocking_send(entry) {
+                        break;
+                    }
                 }
             }
-            Err(e) => tx.blocking_send(Err(e)).unwrap(),
+            Err(e) => {
+                let _ = tx.blocking_send(Err(e));
+            },
         }
-    }));
+    });
     ReceiverStream::new(rx)
 }
 
