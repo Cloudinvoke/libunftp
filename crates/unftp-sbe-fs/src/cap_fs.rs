@@ -49,11 +49,12 @@ pub fn read_dir(root: Arc<cap_std::fs::Dir>, path: impl AsRef<Path>) -> Receiver
     let path = path.as_ref().to_owned();
     let (tx, rx) = mpsc::channel(CHUNKSIZE);
     tokio::task::spawn_blocking(move || {
-        let r = root.read_dir(path);
-        match r {
+        match root.read_dir(path) {
             Ok(rd) => {
                 for entry in rd {
                     if let Err(_e) = tx.blocking_send(entry) {
+                        // if blocking_send errors, then recv was dropped
+                        // so no point in sending more
                         break;
                     }
                 }
