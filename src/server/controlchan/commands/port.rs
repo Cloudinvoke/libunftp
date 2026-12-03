@@ -33,7 +33,7 @@ use crate::{
 };
 use async_trait::async_trait;
 use std::io;
-use std::net::{Ipv4Addr, SocketAddrV4};
+use std::net::{IpAddr, Ipv4Addr, SocketAddrV4};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc::{Receiver, Sender, channel};
 
@@ -90,6 +90,20 @@ where
         }
         let port = ((bytes[4] as u16) << 8) | bytes[5] as u16;
         let addr = SocketAddrV4::new(Ipv4Addr::new(bytes[0], bytes[1], bytes[2], bytes[3]), port);
+
+        // RFC 2577 (the FTP bounce attack): a PORT naming another host, or a well-known port,
+        // would let a client make the server connect to a third party and learn from the reply
+        // whether a port there is open. So nothing is connected to but the client itself.
+        let client_ip = session.lock().await.client_addr().ip().to_canonical();
+        if IpAddr::V4(*addr.ip()) != client_ip || addr.port() < 1024 {
+            slog::warn!(
+                logger,
+                "Refusing PORT {}: it must name the address of the client ({}) and a port of 1024 or above",
+                addr,
+                client_ip
+            );
+            return Ok(Reply::new(ReplyCode::ParameterSyntaxError, "Illegal PORT command"));
+        }
 
         let stream: io::Result<TcpStream> = TcpStream::connect(addr).await;
 

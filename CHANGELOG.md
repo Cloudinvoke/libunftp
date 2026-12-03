@@ -2,6 +2,10 @@
 
 ### Unreleased
 
+- Refuse a `PORT` that names an address other than the client's own, or a port below 1024, with
+  `501` and without connecting ([RFC 2577](https://www.rfc-editor.org/rfc/rfc2577)). Before, in
+  active mode the server connected to any address a client named, so a client could probe the
+  ports of other hosts through it.
 - [#610](https://github.com/Cloudinvoke/libunftp/pull/610) Fix proxy protocol mode using the load balancer's
   address instead of the client address from the PROXY header. The JSON-file authenticator's
   `allowed_ip_ranges` now match client addresses rather than the load balancer's.
