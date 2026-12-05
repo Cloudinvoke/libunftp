@@ -25,7 +25,7 @@ possible.
 
 Feature highlights:
 
-* 42 Supported FTP commands (see the [commands directory](https://github.com/Cloudinvoke/libunftp/tree/master/src/server/controlchan/commands)) and growing
+* 43 supported FTP commands (see the [commands directory](https://github.com/Cloudinvoke/libunftp/tree/master/src/server/controlchan/commands)) and growing
 * Ability to implement own storage back-ends
 * Ability to implement own authentication back-ends
 * Ability to implement own `SITE` commands

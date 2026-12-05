@@ -8,6 +8,23 @@ use crate::server::controlchan::{
 use pretty_assertions::assert_eq;
 
 #[test]
+fn parse_eprt_cmd() {
+    assert_eq!(
+        parse("EPRT |2|::1|49152|\r\n").unwrap(),
+        Command::Eprt {
+            addr: "|2|::1|49152|".to_string()
+        }
+    );
+    assert_eq!(
+        parse("eprt !1!127.0.0.1!1234!\r\n").unwrap(),
+        Command::Eprt {
+            addr: "!1!127.0.0.1!1234!".to_string()
+        }
+    );
+    assert_eq!(parse("EPRT\r\n"), Err(ParseError::from(ParseErrorKind::InvalidCommand)));
+}
+
+#[test]
 fn parse_user_cmd_crnl() {
     let input = "USER Dolores\r\n";
     assert_eq!(parse(input).unwrap(), Command::User { username: "Dolores".into() });

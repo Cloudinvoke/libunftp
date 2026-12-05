@@ -6,6 +6,7 @@
 
 mod abor;
 mod acct;
+mod active_common;
 mod allo;
 mod appe;
 mod auth;
@@ -13,6 +14,7 @@ mod ccc;
 mod cdup;
 mod cwd;
 mod dele;
+mod eprt;
 mod epsv;
 mod feat;
 mod help;
@@ -59,6 +61,7 @@ pub use ccc::Ccc;
 pub use cdup::Cdup;
 pub use cwd::Cwd;
 pub use dele::Dele;
+pub use eprt::Eprt;
 pub use epsv::Epsv;
 pub use feat::Feat;
 pub use help::Help;
