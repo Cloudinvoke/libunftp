@@ -44,6 +44,11 @@ pub enum Command {
         /// The address to use to make an active connection to the client
         addr: String,
     },
+    /// Extended active-mode address (RFC 2428).
+    Eprt {
+        /// The address specification supplied by the client.
+        addr: String,
+    },
     Retr {
         /// The path to the file the client would like to retrieve.
         path: String,

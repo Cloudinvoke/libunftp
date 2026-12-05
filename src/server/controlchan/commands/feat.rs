@@ -2,6 +2,7 @@
 
 use crate::{
     auth::UserDetail,
+    options::ActivePassiveMode,
     server::{
         controlchan::{
             Reply, ReplyCode,
@@ -15,7 +16,15 @@ use crate::{
 use async_trait::async_trait;
 
 #[derive(Debug)]
-pub struct Feat;
+pub struct Feat {
+    active_passive_mode: ActivePassiveMode,
+}
+
+impl Feat {
+    pub fn new(active_passive_mode: ActivePassiveMode) -> Self {
+        Self { active_passive_mode }
+    }
+}
 
 #[async_trait]
 impl<Storage, User> CommandHandler<Storage, User> for Feat
@@ -27,6 +36,9 @@ where
     #[tracing_attributes::instrument]
     async fn handle(&self, args: CommandContext<Storage, User>) -> Result<Reply, ControlChanError> {
         let mut feat_text = vec![" SIZE", " MDTM", " UTF8", " EPSV", " MLST", " MLSD"];
+        if self.active_passive_mode != ActivePassiveMode::PassiveOnly {
+            feat_text.push(" EPRT");
+        }
 
         // Add the features. According to the spec each feature line must be
         // indented by a space.
