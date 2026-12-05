@@ -78,6 +78,8 @@ where
     site_handlers: Arc<HashMap<String, Arc<dyn SiteCommandHandler<Storage, User>>>>,
     shutdown: Pin<Box<dyn Future<Output = options::Shutdown> + Send + Sync>>,
     failed_logins_policy: Option<FailedLoginsPolicy>,
+    failed_logins: Option<Arc<FailedLoginsCache>>,
+    service_sweeper_started: tokio::sync::OnceCell<()>,
     active_passive_mode: ActivePassiveMode,
     connection_helper: Option<OsString>,
     connection_helper_args: Vec<OsString>,
@@ -363,6 +365,7 @@ where
             FtpsConfig::On { tls_config } => FtpsConfig::On { tls_config },
         };
         let binder = Arc::new(std::sync::Mutex::new(self.binder));
+        let failed_logins = self.failed_logins_policy.as_ref().map(|policy| FailedLoginsCache::new(policy.clone()));
         Ok(Server {
             storage: self.storage,
             greeting: self.greeting,
@@ -384,6 +387,8 @@ where
             site_handlers: Arc::new(self.site_handlers),
             shutdown: self.shutdown,
             failed_logins_policy: self.failed_logins_policy,
+            failed_logins,
+            service_sweeper_started: tokio::sync::OnceCell::new(),
             active_passive_mode: self.active_passive_mode,
             connection_helper: self.connection_helper,
             connection_helper_args: self.connection_helper_args,
@@ -980,7 +985,7 @@ where
         let bind_address: SocketAddr = bind_address.into().parse()?;
         let shutdown_notifier = Arc::new(shutdown::Notifier::new());
 
-        let failed_logins = self.failed_logins_policy.as_ref().map(|policy| FailedLoginsCache::new(policy.clone()));
+        let failed_logins = self.failed_logins.clone();
 
         let listen_future = match self.listener_mode {
             #[cfg(feature = "proxy_protocol")]
@@ -1052,8 +1057,52 @@ where
     ///
     /// Use this method instead of [`listen`](Server::listen) if you want to listen for and accept
     /// new connections yourself, instead of using libunftp to do it.
+    /// A server can service multiple connections concurrently. Each call completes when its
+    /// connection closes; spawn a task per connection to keep accepting new ones.
+    /// Connections serviced by the same server share its failed-login policy state.
+    ///
+    /// # Example
+    ///
+    /// ```no_run
+    /// use libunftp::ServerBuilder;
+    /// use std::sync::Arc;
+    /// use tokio::net::TcpListener;
+    /// use unftp_sbe_fs::Filesystem;
+    ///
+    /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
+    /// let root = std::env::temp_dir();
+    /// let server = Arc::new(ServerBuilder::new(Box::new(move || Filesystem::new(root.clone()).unwrap())).build()?);
+    /// let listener = TcpListener::bind("127.0.0.1:2121").await?;
+    /// loop {
+    ///     let (stream, _) = listener.accept().await?;
+    ///     let server = Arc::clone(&server);
+    ///     tokio::spawn(async move {
+    ///         if let Err(error) = server.service(stream).await {
+    ///             eprintln!("Control connection failed: {error}");
+    ///         }
+    ///     });
+    /// }
+    /// # }
+    /// ```
     pub async fn service(&self, tcp_stream: tokio::net::TcpStream) -> std::result::Result<(), crate::server::ControlChanError> {
-        let failed_logins = self.failed_logins_policy.as_ref().map(|policy| FailedLoginsCache::new(policy.clone()));
+        let failed_logins = self.failed_logins.clone();
+        if let Some(cache) = &failed_logins {
+            self.service_sweeper_started
+                .get_or_init(|| async {
+                    let cache = Arc::downgrade(cache);
+                    let logger = self.logger.clone();
+                    tokio::spawn(async move {
+                        loop {
+                            tokio::time::sleep(Duration::from_secs(10)).await;
+                            let Some(cache) = cache.upgrade() else {
+                                break;
+                            };
+                            cache.sweep_expired(&logger).await;
+                        }
+                    });
+                })
+                .await;
+        }
         let options: chosen::OptionsHolder<Storage, User> = self.into();
         let shutdown_notifier = Arc::new(shutdown::Notifier::new());
         let shutdown_listener = shutdown_notifier.subscribe().await;

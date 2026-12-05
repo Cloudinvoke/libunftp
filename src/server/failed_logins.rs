@@ -139,6 +139,30 @@ impl FailedLoginsCache {
         }
     }
 
+    /// Remove expired entries without holding a cache reference beyond this call.
+    pub async fn sweep_expired(&self, logger: &Logger) {
+        let mut map = self.failed_logins.write().await;
+        let mut expired_entries = Vec::new();
+        for (key, entry) in map.iter() {
+            let entry = entry.lock().await;
+            slog::debug!(
+                logger,
+                "Checking expired entry: key={:?} attempts={} elapsed={:?} policy={:?}",
+                key,
+                entry.attempts,
+                entry.time_elapsed(),
+                self.policy
+            );
+            if self.is_expired(entry.time_elapsed()) {
+                expired_entries.push(key.clone());
+            }
+        }
+        for key in expired_entries {
+            slog::debug!(logger, "Failed logins entry expired: {:?}", key);
+            map.remove(&key);
+        }
+    }
+
     /// Periodically sweeps expired failed login entries from the HashMap
     pub async fn sweeper(&self, logger: Logger, shutdown_topic: Arc<shutdown::Notifier>) {
         let mut shutdown_listener = shutdown_topic.subscribe().await;
@@ -148,23 +172,7 @@ impl FailedLoginsCache {
             let mut expire_check_interval = Box::pin(tokio::time::sleep(interval));
             tokio::select! {
                 _ = &mut expire_check_interval => {
-                    let map = self.failed_logins.read().await;
-                    let mut expired_entries: Vec<FailedLoginsKey> = Vec::new();
-                    for (key, entry) in map.iter() {
-                        let entry = entry.lock().await;
-                        slog::debug!(logger, "Checking expired entry: key={:?} attempts={} elapsed={:?} policy={:?}", key, entry.attempts, entry.time_elapsed(), self.policy);
-                        if self.is_expired(entry.time_elapsed()) {
-                            expired_entries.push(key.clone());
-                        }
-                    }
-                    drop(map);
-                    if !expired_entries.is_empty() {
-                        let mut map = self.failed_logins.write().await;
-                        for key in expired_entries {
-                            slog::debug!(logger, "Failed logins entry expired: {:?}", key);
-                            map.remove(&key);
-                        }
-                    }
+                    self.sweep_expired(&logger).await;
                 }
                 _ = shutdown_listener.listen() => {
                     slog::info!(logger, "Sweeper received shutdown signal.");
