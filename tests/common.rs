@@ -3,7 +3,7 @@
 use async_trait::async_trait;
 use lazy_static::*;
 use libunftp::ServerBuilder;
-use libunftp::options::{FailedLoginsBlock, FailedLoginsPolicy};
+use libunftp::options::{ActivePassiveMode, FailedLoginsBlock, FailedLoginsPolicy};
 use std::io::Error;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -20,6 +20,7 @@ pub async fn run_with_auth() {
     let addr = "127.0.0.1:2150";
     let root = std::env::temp_dir();
     let server = ServerBuilder::new(Box::new(move || Filesystem::new(root.clone()).unwrap()))
+        .active_passive_mode(ActivePassiveMode::ActiveAndPassive)
         .authenticator(Arc::new(TestAuthenticator {}))
         .greeting("Welcome test")
         .failed_logins_policy(FailedLoginsPolicy::new(3, std::time::Duration::new(5, 0), FailedLoginsBlock::User))

@@ -179,6 +179,7 @@ where
         sitemd5,
         site_handlers,
         help_text,
+        active_passive_mode,
     };
 
     let event_chain = EventDispatcherMiddleware::new(data_listener, presence_listener, event_chain);
@@ -384,6 +385,7 @@ where
     sitemd5: SiteMd5,
     site_handlers: Arc<HashMap<String, Arc<dyn SiteCommandHandler<Storage, User>>>>,
     help_text: Option<Arc<[String]>>,
+    active_passive_mode: ActivePassiveMode,
 }
 
 impl<Storage, User> PrimaryEventHandler<Storage, User>
@@ -492,11 +494,12 @@ where
             Command::Pasv => Box::new(commands::Pasv::new()),
             Command::Epsv => Box::new(commands::Epsv::new()),
             Command::Port { addr } => Box::new(commands::Port::new(addr)),
+            Command::Eprt { addr } => Box::new(commands::Eprt::new(addr)),
             Command::Retr { .. } => Box::new(commands::Retr),
             Command::Stor { .. } => Box::new(commands::Stor),
             Command::List { .. } => Box::new(commands::List),
             Command::Nlst { .. } => Box::new(commands::Nlst),
-            Command::Feat => Box::new(commands::Feat),
+            Command::Feat => Box::new(commands::Feat::new(self.active_passive_mode)),
             Command::Pwd => Box::new(commands::Pwd),
             Command::Cwd { path } => Box::new(commands::Cwd::new(path)),
             Command::Cdup => Box::new(commands::Cdup),
