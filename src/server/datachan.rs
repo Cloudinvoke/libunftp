@@ -630,8 +630,10 @@ where
 
         match socket.peer_addr() {
             Ok(datachan_addr) => {
-                let controlchan_ip = session.source.ip();
-                if controlchan_ip != datachan_addr.ip() {
+                // Canonical forms: on a dual-stack listener an IPv4 client is an IPv4-mapped IPv6
+                // address on the control channel and a plain IPv4 one on an active data channel.
+                let controlchan_ip = session.source.ip().to_canonical();
+                if controlchan_ip != datachan_addr.ip().to_canonical() {
                     if let Err(err) = socket.shutdown().await {
                         slog::error!(
                             logger,

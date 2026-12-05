@@ -2,6 +2,9 @@
 
 ### Unreleased
 
+- Fix active mode for an IPv4 client of a dual-stack listener (`[::]`): its data connection was
+  closed as coming from another address than the control connection, and the transfer got no
+  final reply.
 - [#610](https://github.com/Cloudinvoke/libunftp/pull/610) Fix proxy protocol mode using the load balancer's
   address instead of the client address from the PROXY header. The JSON-file authenticator's
   `allowed_ip_ranges` now match client addresses rather than the load balancer's.
