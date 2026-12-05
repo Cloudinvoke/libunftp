@@ -48,23 +48,49 @@ pub fn read_dir(root: Arc<cap_std::fs::Dir>, path: impl AsRef<Path>) -> Receiver
 
     let path = path.as_ref().to_owned();
     let (tx, rx) = mpsc::channel(CHUNKSIZE);
-    tokio::task::spawn_blocking(move || {
-        match root.read_dir(path) {
-            Ok(rd) => {
-                for entry in rd {
-                    if let Err(_e) = tx.blocking_send(entry) {
-                        // if blocking_send errors, then recv was dropped
-                        // so no point in sending more
-                        break;
-                    }
+    tokio::task::spawn_blocking(move || read_dir_blocking(root, path, tx));
+    ReceiverStream::new(rx)
+}
+
+fn read_dir_blocking(root: Arc<cap_std::fs::Dir>, path: std::path::PathBuf, tx: mpsc::Sender<io::Result<cap_std::fs::DirEntry>>) {
+    match root.read_dir(path) {
+        Ok(rd) => {
+            for entry in rd {
+                if tx.blocking_send(entry).is_err() {
+                    // The receiver was dropped, so no further entries are needed.
+                    break;
                 }
             }
-            Err(e) => {
-                let _ = tx.blocking_send(Err(e));
-            },
         }
-    });
-    ReceiverStream::new(rx)
+        Err(e) => {
+            let _ = tx.blocking_send(Err(e));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn read_dir_does_not_panic_when_receiver_is_dropped() {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(directory.path().join("entry"), b"content").unwrap();
+        let root = Arc::new(cap_std::fs::Dir::open_ambient_dir(directory.path(), cap_std::ambient_authority()).unwrap());
+
+        for path in [".", "missing"] {
+            let (tx, rx) = mpsc::channel(1);
+            drop(rx);
+
+            tokio::task::spawn_blocking({
+                let root = root.clone();
+                let path = path.into();
+                move || read_dir_blocking(root, path, tx)
+            })
+            .await
+            .expect("directory reader panicked after its receiver was dropped");
+        }
+    }
 }
 
 /// Removes an existing, empty directory.
