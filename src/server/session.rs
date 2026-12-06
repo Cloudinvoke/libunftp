@@ -3,6 +3,7 @@
 
 use super::{chancomms::ControlChanMsg, tls::FtpsConfig};
 use crate::metrics;
+use crate::options::FtpsSessionReuse;
 use crate::server::chancomms::DataChanCmd;
 use crate::server::failed_logins::FailedLoginsCache;
 use crate::server::ftpserver::options::SharedBinder;
@@ -97,6 +98,8 @@ where
     // Tells if FTPS/TLS security is available to the session or not. The variables cmd_tls and
     // data_tls tells if the channels are actually encrypted or not.
     pub ftps_config: FtpsConfig,
+    // Controls whether TLS data connections must resume the control connection's TLS session.
+    pub ftps_session_reuse: FtpsSessionReuse,
     // True if the command channel is in secure mode at the moment. Changed by AUTH and CCC commands.
     pub cmd_tls: bool,
     // True if the data channel is in secure mode at the moment. Changed by the PROT command.
@@ -141,6 +144,7 @@ where
             rename_from: None,
             state: SessionState::New,
             ftps_config: FtpsConfig::Off,
+            ftps_session_reuse: FtpsSessionReuse::default(),
             cmd_tls: false,
             data_tls: false,
             collect_metrics: false,
@@ -154,6 +158,11 @@ where
 
     pub fn ftps(mut self, mode: FtpsConfig) -> Self {
         self.ftps_config = mode;
+        self
+    }
+
+    pub fn ftps_session_reuse(mut self, policy: FtpsSessionReuse) -> Self {
+        self.ftps_session_reuse = policy;
         self
     }
 

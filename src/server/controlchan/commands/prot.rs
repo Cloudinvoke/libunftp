@@ -2,6 +2,7 @@
 
 use crate::{
     auth::UserDetail,
+    options::FtpsSessionReuse,
     server::controlchan::{
         Reply, ReplyCode,
         error::ControlChanError,
@@ -52,6 +53,12 @@ where
             }
             (true, ProtParam::Private) => {
                 let mut session = args.session.lock().await;
+                if session.ftps_session_reuse == FtpsSessionReuse::Required && !session.cmd_tls {
+                    return Ok(Reply::new(
+                        ReplyCode::FtpsRequired,
+                        "PROT P requires TLS on the control channel when session reuse is required",
+                    ));
+                }
                 session.data_tls = true;
                 Ok(Reply::new(ReplyCode::CommandOkay, "PROT OK. Securing data channel"))
             }
