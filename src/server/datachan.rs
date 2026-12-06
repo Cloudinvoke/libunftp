@@ -615,8 +615,10 @@ where
 /// logger: logger set up with needed context for use by the data channel.
 /// session_arc: the user session that is also shared with the control channel.
 /// socket: the data socket we'll be working with.
+/// peer_ip: optional client IP for the data connection when already known from a PROXY header or
+/// accepted prebound connection rather than the socket's direct peer address.
 #[tracing_attributes::instrument]
-pub async fn spawn_processing<Storage, User>(logger: slog::Logger, session_arc: SharedSession<Storage, User>, mut socket: TcpStream)
+pub async fn spawn_processing<Storage, User>(logger: slog::Logger, session_arc: SharedSession<Storage, User>, mut socket: TcpStream, peer_ip: Option<IpAddr>)
 where
     Storage: StorageBackend<User> + 'static,
     Storage::Metadata: Metadata,
@@ -628,35 +630,39 @@ where
     let command_executor = {
         let mut session = session_arc.lock().await;
 
-        match socket.peer_addr() {
-            Ok(datachan_addr) => {
-                // Canonical forms: on a dual-stack listener an IPv4 client is an IPv4-mapped IPv6
-                // address on the control channel and a plain IPv4 one on an active data channel.
-                let (controlchan_ip, datachan_ip) = canonical_peer_ips(session.source.ip(), datachan_addr.ip());
-                if controlchan_ip != datachan_ip {
-                    if let Err(err) = socket.shutdown().await {
-                        slog::error!(
-                            logger,
-                            "Couldn't close datachannel for IP ({}) that does not match the IP({}) of the control channel: {:?}",
-                            datachan_ip,
-                            controlchan_ip,
-                            err
-                        )
-                    } else {
-                        slog::warn!(
-                            logger,
-                            "Closing datachannel for IP ({}) that does not match the IP({}) of the control channel.",
-                            datachan_ip,
-                            controlchan_ip
-                        )
-                    }
+        let datachan_ip = match peer_ip {
+            Some(ip) => ip,
+            None => match socket.peer_addr() {
+                Ok(datachan_addr) => datachan_addr.ip(),
+                Err(err) => {
+                    slog::error!(logger, "Couldn't determine data channel address: {:?}", err);
                     return;
                 }
+            },
+        };
+        // Canonical forms: on a dual-stack listener an IPv4 client is an IPv4-mapped IPv6
+        // address on the control channel and a plain IPv4 one on an active data channel.
+        // Using `client_addr()` compares against the PROXY header client IP in proxy protocol
+        // mode rather than the proxy socket IP.
+        let (controlchan_ip, datachan_ip) = canonical_peer_ips(session.client_addr().ip(), datachan_ip);
+        if controlchan_ip != datachan_ip {
+            if let Err(err) = socket.shutdown().await {
+                slog::error!(
+                    logger,
+                    "Couldn't close datachannel for IP ({}) that does not match the IP({}) of the control channel: {:?}",
+                    datachan_ip,
+                    controlchan_ip,
+                    err
+                )
+            } else {
+                slog::warn!(
+                    logger,
+                    "Closing datachannel for IP ({}) that does not match the IP({}) of the control channel.",
+                    datachan_ip,
+                    controlchan_ip
+                )
             }
-            Err(err) => {
-                slog::error!(logger, "Couldn't determine data channel address: {:?}", err);
-                return;
-            }
+            return;
         }
 
         let username = session.username.as_ref().cloned().unwrap_or_else(|| String::from("unknown"));

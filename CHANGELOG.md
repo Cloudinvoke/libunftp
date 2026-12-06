@@ -2,10 +2,12 @@
 
 ### Unreleased
 
-- Refuse a `PORT` that names an address other than the client's own, or a port below 1024, with
+- [#615](https://github.com/Cloudinvoke/libunftp/pull/615) Refuse a `PORT` that names an address other than the client's own, or a port below 1024, with
   `501` and without connecting ([RFC 2577](https://www.rfc-editor.org/rfc/rfc2577)). Before, in
   active mode the server connected to any address a client named, so a client could probe the
-  ports of other hosts through it.
+  ports of other hosts through it. Also align the data-channel peer IP check with the PROXY header
+  client address so active and passive transfers work in proxy protocol mode when the proxy IP
+  differs from the client IP.
 - [#616](https://github.com/Cloudinvoke/libunftp/pull/616) Fix active mode for an IPv4 client of a dual-stack listener (`[::]`): its data connection was
   closed as coming from another address than the control connection, and the transfer got no
   final reply.

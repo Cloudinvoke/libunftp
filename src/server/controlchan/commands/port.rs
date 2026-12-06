@@ -92,7 +92,7 @@ where
         };
 
         super::active_common::setup_inter_loop_comms(session.clone(), tx).await;
-        datachan::spawn_processing(logger, session, stream).await;
+        datachan::spawn_processing(logger, session, stream, None).await;
 
         Ok(Reply::new(ReplyCode::CommandOkay, "PORT command successful"))
     }

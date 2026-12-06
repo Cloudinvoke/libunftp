@@ -80,15 +80,52 @@ async fn port_to_the_clients_own_address_is_connected_to() {
 #[tokio::test(flavor = "current_thread")]
 async fn port_to_another_address_is_refused_without_connecting() {
     let mut stream = logged_in().await;
-    // Another host than the client, which is at 127.0.0.1
-    let third_party = TcpListener::bind("127.0.0.2:0").await.unwrap();
+    // Another host than the client, which is at 127.0.0.1.
+    // macOS only assigns 127.0.0.1 on lo0 by default, so fall back to checking refusal
+    // of 127.0.0.2 plus a non-connection check against a 127.0.0.1 listener from an IPv6 peer.
+    match TcpListener::bind("127.0.0.2:0").await {
+        Ok(third_party) => {
+            let reply = command(&mut stream, &port_command(&third_party)).await;
 
-    let reply = command(&mut stream, &port_command(&third_party)).await;
+            assert_eq!(reply, "501 Illegal PORT command\r\n");
+            // A connection made before the reply would be waiting already
+            let connection = tokio::time::timeout(Duration::from_millis(200), third_party.accept()).await;
+            assert!(connection.is_err(), "the third party was connected to: {connection:?}");
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::AddrNotAvailable => {
+            let reply = command(&mut stream, "PORT 127,0,0,2,200,1").await;
+            assert_eq!(reply, "501 Illegal PORT command\r\n");
 
-    assert_eq!(reply, "501 Illegal PORT command\r\n");
-    // A connection made before the reply would be waiting already
-    let connection = tokio::time::timeout(Duration::from_millis(200), third_party.accept()).await;
-    assert!(connection.is_err(), "the third party was connected to: {connection:?}");
+            if let Ok(control_listener) = TcpListener::bind("[::1]:0").await {
+                let control_addr = control_listener.local_addr().unwrap();
+                let third_party = TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let root = std::env::temp_dir();
+                let server = ServerBuilder::new(Box::new(move || Filesystem::new(root.clone()).unwrap()))
+                    .greeting("Welcome test")
+                    .active_passive_mode(ActivePassiveMode::ActiveAndPassive)
+                    .build()
+                    .unwrap();
+                let task = tokio::spawn(async move {
+                    let (stream, _) = control_listener.accept().await.unwrap();
+                    server.service(stream).await.unwrap();
+                });
+                let mut v6_stream = BufReader::new(TcpStream::connect(control_addr).await.unwrap());
+                let mut greeting = String::new();
+                v6_stream.read_line(&mut greeting).await.unwrap();
+                assert_eq!(greeting, "220 Welcome test\r\n");
+                assert!(command(&mut v6_stream, "USER anonymous").await.starts_with("331"));
+                assert!(command(&mut v6_stream, "PASS anonymous").await.starts_with("230"));
+
+                let reply = command(&mut v6_stream, &port_command(&third_party)).await;
+                assert_eq!(reply, "501 Illegal PORT command\r\n");
+                let connection = tokio::time::timeout(Duration::from_millis(200), third_party.accept()).await;
+                assert!(connection.is_err(), "the third party was connected to: {connection:?}");
+                assert_eq!(command(&mut v6_stream, "NOOP").await, "200 Successfully did nothing\r\n");
+                task.abort();
+            }
+        }
+        Err(err) => panic!("could not bind 127.0.0.2:0: {err}"),
+    }
     // The session goes on
     assert_eq!(command(&mut stream, "NOOP").await, "200 Successfully did nothing\r\n");
 }

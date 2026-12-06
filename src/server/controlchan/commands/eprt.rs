@@ -76,17 +76,24 @@ where
                 return Ok(Reply::new(ReplyCode::UnsupportedNetworkProtocol, "Network protocol not supported, use (1,2)"));
             }
         };
-        // An active-mode address must refer to the control peer. This also prevents
-        // the command from being used to probe unrelated hosts or privileged ports.
-        if addr.port() < 1024 || addr.ip() != args.session.lock().await.client_addr().ip() {
-            return Ok(Reply::new(ReplyCode::ParameterSyntaxError, "Illegal EPRT address"));
-        }
         let CommandContext {
             logger,
             tx_control_chan,
             session,
             ..
         } = args;
+        // RFC 2577 (the FTP bounce attack): an active-mode address must refer to the control peer
+        // on an unprivileged port so the command cannot probe unrelated hosts or privileged ports.
+        let client_ip = session.lock().await.client_addr().ip().to_canonical();
+        if addr.ip().to_canonical() != client_ip || addr.port() < 1024 {
+            slog::warn!(
+                logger,
+                "Refusing EPRT {}: it must name the address of the client ({}) and a port of 1024 or above",
+                addr,
+                client_ip
+            );
+            return Ok(Reply::new(ReplyCode::ParameterSyntaxError, "Illegal EPRT address"));
+        }
         let stream = match TcpStream::connect(addr).await {
             Ok(stream) => stream,
             Err(err) => {
@@ -95,7 +102,7 @@ where
             }
         };
         super::active_common::setup_inter_loop_comms(session.clone(), tx_control_chan).await;
-        datachan::spawn_processing(logger, session, stream).await;
+        datachan::spawn_processing(logger, session, stream, None).await;
         Ok(Reply::new(ReplyCode::CommandOkay, "EPRT command successful"))
     }
 }
