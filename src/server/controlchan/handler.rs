@@ -4,7 +4,7 @@ use crate::{
         ControlChanMsg,
         chancomms::SwitchboardSender,
         controlchan::{Reply, command::Command, error::ControlChanError},
-        ftpserver::options::{PassiveHost, SiteCommandHandler, SiteMd5},
+        ftpserver::options::{PassiveHost, RegisteredSiteCommand, SiteMd5},
         session::SharedSession,
     },
     storage::{Metadata, StorageBackend},
@@ -44,5 +44,5 @@ where
     pub tx_prebound_loop: Option<SwitchboardSender<Storage, User>>,
     pub logger: slog::Logger,
     pub sitemd5: SiteMd5,
-    pub site_handlers: Arc<HashMap<String, Arc<dyn SiteCommandHandler<Storage, User>>>>,
+    pub site_handlers: Arc<HashMap<String, RegisteredSiteCommand<Storage, User>>>,
 }

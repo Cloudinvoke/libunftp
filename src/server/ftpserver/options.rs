@@ -282,10 +282,15 @@ where
 }
 
 /// Handler for a custom `SITE` subcommand registered via
-/// [`ServerBuilder::site_command`](crate::ServerBuilder::site_command).
+/// [`ServerBuilder::site_command`](crate::ServerBuilder::site_command) or
+/// [`ServerBuilder::site_command_with_feat`](crate::ServerBuilder::site_command_with_feat).
 ///
 /// Implement this trait to handle a custom `SITE` subcommand. The handler receives a
 /// [`SiteCommandContext`] and must return a [`Reply`].
+///
+/// To advertise the command in RFC 2389 `FEAT` responses, override
+/// [`feat_entries`](Self::feat_entries) or pass explicit entries to
+/// [`ServerBuilder::site_command_with_feat`](crate::ServerBuilder::site_command_with_feat).
 ///
 /// # Example
 ///
@@ -308,6 +313,10 @@ where
 ///     async fn handle(&self, ctx: &SiteCommandContext<Storage, User>) -> Reply {
 ///         Reply::new(ReplyCode::CommandOkay, &ctx.arguments)
 ///     }
+///
+///     fn feat_entries(&self) -> Vec<String> {
+///         vec!["SITE ECHO".to_string()]
+///     }
 /// }
 /// ```
 #[async_trait]
@@ -319,6 +328,37 @@ where
 {
     /// Called when the client issues the `SITE <NAME> [arguments]` command.
     async fn handle(&self, context: &SiteCommandContext<Storage, User>) -> Reply;
+
+    /// Optional RFC 2389 `FEAT` entries to advertise while this handler is registered.
+    ///
+    /// By default this returns an empty list, so the command is not advertised in `FEAT`.
+    ///
+    /// Return each feature without the leading RFC 2389 space or trailing CRLF, for example
+    /// `"SITE HASH"` or `"SITE HASH SHA-256*;SHA-1"`. Entries must be non-empty, contain only
+    /// printable US-ASCII characters and internal spaces, and must not start or end with
+    /// whitespace. Invalid entries are reported by
+    /// [`ServerBuilder::build`](crate::ServerBuilder::build).
+    ///
+    /// Callers can override or suppress the entries returned here with
+    /// [`ServerBuilder::site_command_with_feat`](crate::ServerBuilder::site_command_with_feat).
+    fn feat_entries(&self) -> Vec<String> {
+        Vec::new()
+    }
+}
+
+/// A registered custom `SITE` command handler together with its validated `FEAT` entries.
+pub(crate) struct RegisteredSiteCommand<Storage, User> {
+    pub(crate) handler: Arc<dyn SiteCommandHandler<Storage, User>>,
+    pub(crate) feat_entries: Vec<String>,
+}
+
+impl<Storage, User> fmt::Debug for RegisteredSiteCommand<Storage, User> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RegisteredSiteCommand")
+            .field("handler", &self.handler)
+            .field("feat_entries", &self.feat_entries)
+            .finish()
+    }
 }
 
 /// Tells how graceful shutdown should happen. An instance of this struct should be returned from

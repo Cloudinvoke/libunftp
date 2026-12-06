@@ -4,8 +4,9 @@ use crate::notification::{DataListener, PresenceListener};
 use crate::options::ActivePassiveMode;
 use crate::{
     auth::AuthenticationPipeline,
-    options::{FtpsRequired, PassiveHost, SiteCommandHandler, SiteMd5},
+    options::{FtpsRequired, PassiveHost, SiteMd5},
     server::controlchan,
+    server::ftpserver::options::RegisteredSiteCommand,
     server::tls::FtpsConfig,
 };
 use std::collections::HashMap;
@@ -34,7 +35,7 @@ where
     pub ftps_required_control_chan: FtpsRequired,
     pub ftps_required_data_chan: FtpsRequired,
     pub site_md5: SiteMd5,
-    pub site_handlers: Arc<HashMap<String, Arc<dyn SiteCommandHandler<Storage, User>>>>,
+    pub site_handlers: Arc<HashMap<String, RegisteredSiteCommand<Storage, User>>>,
     pub data_listener: Arc<dyn DataListener>,
     pub presence_listener: Arc<dyn PresenceListener>,
     pub active_passive_mode: ActivePassiveMode,

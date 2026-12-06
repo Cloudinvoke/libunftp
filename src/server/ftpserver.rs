@@ -8,7 +8,9 @@ pub mod options;
 use super::{
     controlchan,
     failed_logins::FailedLoginsCache,
-    ftpserver::{error::ServerError, error::ShutdownError, options::FtpsRequired, options::SiteCommandHandler, options::SiteMd5},
+    ftpserver::{
+        error::ServerError, error::ShutdownError, options::FtpsRequired, options::RegisteredSiteCommand, options::SiteCommandHandler, options::SiteMd5,
+    },
     shutdown,
     tls::FtpsConfig,
 };
@@ -75,7 +77,7 @@ where
     listener_mode: ListenerMode,
     logger: slog::Logger,
     site_md5: SiteMd5,
-    site_handlers: Arc<HashMap<String, Arc<dyn SiteCommandHandler<Storage, User>>>>,
+    site_handlers: Arc<HashMap<String, RegisteredSiteCommand<Storage, User>>>,
     shutdown: Pin<Box<dyn Future<Output = options::Shutdown> + Send + Sync>>,
     failed_logins_policy: Option<FailedLoginsPolicy>,
     active_passive_mode: ActivePassiveMode,
@@ -110,7 +112,7 @@ where
     listener_mode: ListenerMode,
     logger: slog::Logger,
     site_md5: SiteMd5,
-    site_handlers: HashMap<String, Arc<dyn SiteCommandHandler<Storage, User>>>,
+    site_handlers: HashMap<String, RegisteredSiteCommand<Storage, User>>,
     configuration_error: Option<String>,
     shutdown: Pin<Box<dyn Future<Output = options::Shutdown> + Send + Sync>>,
     failed_logins_policy: Option<FailedLoginsPolicy>,
@@ -186,8 +188,10 @@ where
     ///
     /// Because [`SiteCommandHandler`](options::SiteCommandHandler) is generic over `User`, this
     /// method cannot carry over handlers registered earlier via
-    /// [`site_command`](ServerBuilder::site_command). Call `site_command` after this method.
-    /// Calling it before records a configuration error that is returned by [`build`](Self::build).
+    /// [`site_command`](ServerBuilder::site_command) or
+    /// [`site_command_with_feat`](ServerBuilder::site_command_with_feat). Call those methods after
+    /// this one.
+    /// Calling them before records a configuration error that is returned by [`build`](Self::build).
     ///
     /// # Example
     ///
@@ -822,9 +826,15 @@ where
     /// username and working directory, and access to the storage back-end. The `name` is case-insensitive; it is
     /// normalised to uppercase internally.
     ///
+    /// Any RFC 2389 `FEAT` entries returned by
+    /// [`SiteCommandHandler::feat_entries`](options::SiteCommandHandler::feat_entries) are
+    /// advertised in `FEAT` replies while this command is registered. To specify or override the
+    /// advertised `FEAT` entries at registration time, use
+    /// [`site_command_with_feat`](Self::site_command_with_feat).
+    ///
     /// Names must contain only ASCII letters, digits, `-`, or `_`. Subcommands cannot be
-    /// registered more than once, and the built-in `SITE MD5` cannot be replaced. Invalid or
-    /// duplicate registrations are reported by [`build`](Self::build).
+    /// registered more than once, and the built-in `SITE MD5` cannot be replaced. Invalid names,
+    /// invalid `FEAT` entries, or duplicate registrations are reported by [`build`](Self::build).
     ///
     /// # Example
     ///
@@ -849,13 +859,79 @@ where
     ///     async fn handle(&self, ctx: &SiteCommandContext<Storage, User>) -> Reply {
     ///         Reply::new(ReplyCode::CommandOkay, &ctx.arguments)
     ///     }
+    ///
+    ///     fn feat_entries(&self) -> Vec<String> {
+    ///         vec!["SITE ECHO".to_string()]
+    ///     }
     /// }
     ///
     /// let server = ServerBuilder::new(Box::new(|| Filesystem::new("/tmp").unwrap()))
     ///     .site_command("ECHO", EchoHandler)
     ///     .build();
     /// ```
-    pub fn site_command<N, H>(mut self, name: N, handler: H) -> Self
+    pub fn site_command<N, H>(self, name: N, handler: H) -> Self
+    where
+        N: Into<String>,
+        H: SiteCommandHandler<Storage, User> + 'static,
+    {
+        let feat_entries = handler.feat_entries();
+        self.register_site_command(name, handler, feat_entries)
+    }
+
+    /// Register a handler for a custom `SITE` subcommand along with explicit RFC 2389 `FEAT`
+    /// entries.
+    ///
+    /// This behaves like [`site_command`](Self::site_command), except that `feat_entries` replaces
+    /// any entries returned by
+    /// [`SiteCommandHandler::feat_entries`](options::SiteCommandHandler::feat_entries). Pass an
+    /// empty iterator to suppress any default entries advertised by `handler`.
+    ///
+    /// Provide each feature without the leading RFC 2389 space or trailing CRLF (for example
+    /// `"SITE HASH"` or `"SITE HASH SHA-256*;SHA-1"`). Entries must be non-empty, contain only
+    /// printable US-ASCII characters and internal spaces, and must not start or end with
+    /// whitespace. Invalid entries are reported by [`build`](Self::build).
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// use async_trait::async_trait;
+    /// use libunftp::ServerBuilder;
+    /// use libunftp::options::{Reply, ReplyCode, SiteCommandContext, SiteCommandHandler};
+    /// use unftp_core::auth::UserDetail;
+    /// use unftp_core::storage::{Metadata, StorageBackend};
+    /// use unftp_sbe_fs::Filesystem;
+    ///
+    /// #[derive(Debug)]
+    /// struct HashHandler;
+    ///
+    /// #[async_trait]
+    /// impl<Storage, User> SiteCommandHandler<Storage, User> for HashHandler
+    /// where
+    ///     Storage: StorageBackend<User> + 'static,
+    ///     Storage::Metadata: Metadata,
+    ///     User: UserDetail + 'static,
+    /// {
+    ///     async fn handle(&self, ctx: &SiteCommandContext<Storage, User>) -> Reply {
+    ///         Reply::new(ReplyCode::CommandOkay, &ctx.arguments)
+    ///     }
+    /// }
+    ///
+    /// let server = ServerBuilder::new(Box::new(|| Filesystem::new("/tmp").unwrap()))
+    ///     .site_command_with_feat("HASH", HashHandler, ["SITE HASH"])
+    ///     .build();
+    /// ```
+    pub fn site_command_with_feat<N, H, I>(self, name: N, handler: H, feat_entries: I) -> Self
+    where
+        N: Into<String>,
+        H: SiteCommandHandler<Storage, User> + 'static,
+        I: IntoIterator,
+        I::Item: Into<String>,
+    {
+        let feat_entries: Vec<String> = feat_entries.into_iter().map(Into::into).collect();
+        self.register_site_command(name, handler, feat_entries)
+    }
+
+    fn register_site_command<N, H>(mut self, name: N, handler: H, feat_entries: Vec<String>) -> Self
     where
         N: Into<String>,
         H: SiteCommandHandler<Storage, User> + 'static,
@@ -867,6 +943,9 @@ where
         } else if key == "MD5" {
             self.configuration_error
                 .get_or_insert_with(|| "Cannot replace built-in SITE command MD5".to_string());
+        } else if let Some(entry) = feat_entries.iter().find(|entry| !is_valid_feat_entry(entry)) {
+            self.configuration_error
+                .get_or_insert_with(|| format!("Invalid FEAT entry for SITE command {key}: {entry:?}"));
         } else {
             match self.site_handlers.entry(key) {
                 std::collections::hash_map::Entry::Occupied(entry) => {
@@ -875,7 +954,10 @@ where
                         .get_or_insert_with(|| format!("Cannot register SITE command {key} more than once"));
                 }
                 std::collections::hash_map::Entry::Vacant(entry) => {
-                    entry.insert(Arc::new(handler));
+                    entry.insert(RegisteredSiteCommand {
+                        handler: Arc::new(handler),
+                        feat_entries,
+                    });
                 }
             }
         }
@@ -1195,6 +1277,20 @@ impl From<u16> for ListenerMode {
     }
 }
 
+/// Validates an RFC 2389 `FEAT` entry (without the leading space or trailing CRLF).
+///
+/// RFC 2389 section 3.2 defines:
+/// `feature = feature-label [ SP feature-parms ]` with `feature-label = 1*VCHAR`.
+/// Reject empty strings, leading/trailing whitespace, control characters (including CR/LF),
+/// and non-ASCII bytes so every entry formats safely as ` SP feature CRLF `.
+fn is_valid_feat_entry(entry: &str) -> bool {
+    let bytes = entry.as_bytes();
+    let (Some(&first), Some(&last)) = (bytes.first(), bytes.last()) else {
+        return false;
+    };
+    first.is_ascii_graphic() && last.is_ascii_graphic() && bytes.iter().all(|&b| b == b' ' || b.is_ascii_graphic())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1214,6 +1310,35 @@ mod tests {
     {
         async fn handle(&self, ctx: &SiteCommandContext<Storage, User>) -> Reply {
             Reply::new(ReplyCode::CommandOkay, &ctx.arguments)
+        }
+    }
+
+    #[derive(Debug)]
+    struct FeatHandler {
+        entries: Vec<String>,
+    }
+
+    impl FeatHandler {
+        fn new(entries: impl IntoIterator<Item = impl Into<String>>) -> Self {
+            Self {
+                entries: entries.into_iter().map(Into::into).collect(),
+            }
+        }
+    }
+
+    #[async_trait]
+    impl<Storage, User> SiteCommandHandler<Storage, User> for FeatHandler
+    where
+        Storage: StorageBackend<User> + 'static,
+        Storage::Metadata: Metadata,
+        User: UserDetail + 'static,
+    {
+        async fn handle(&self, ctx: &SiteCommandContext<Storage, User>) -> Reply {
+            Reply::new(ReplyCode::CommandOkay, &ctx.arguments)
+        }
+
+        fn feat_entries(&self) -> Vec<String> {
+            self.entries.clone()
         }
     }
 
@@ -1264,5 +1389,57 @@ mod tests {
             .build();
         assert!(result.is_err());
         assert!(result.unwrap_err().to_string().contains("user_detail_provider"));
+    }
+
+    #[test]
+    fn site_command_with_feat_accepts_valid_entries() {
+        let result = builder()
+            .site_command("HASH", FeatHandler::new(["SITE HASH", "SITE HASH SHA-256*;SHA-1;MD5"]))
+            .site_command_with_feat("PING", NoopHandler, ["SITE PING"])
+            .build();
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn site_command_rejects_invalid_feat_entries_at_build() {
+        let invalid = [
+            "",
+            "   ",
+            " SITE HASH",
+            "SITE HASH ",
+            "SITE HASH\r\n211 END",
+            "SITE HASH\n211 END",
+            "SITE HASH\r211 END",
+            "SITE\tHASH",
+            "SITE\0HASH",
+            "SITE HÄSH",
+        ];
+
+        for entry in invalid {
+            let from_handler = builder().site_command("HASH", FeatHandler::new([entry])).build();
+            assert!(from_handler.is_err(), "handler FEAT entry {entry:?} should be rejected");
+
+            let from_builder = builder().site_command_with_feat("HASH", NoopHandler, [entry]).build();
+            assert!(from_builder.is_err(), "builder FEAT entry {entry:?} should be rejected");
+        }
+    }
+
+    #[test]
+    fn site_command_with_feat_rejects_duplicate_and_md5_and_ordering() {
+        let dup = builder()
+            .site_command("HASH", NoopHandler)
+            .site_command_with_feat("hash", NoopHandler, ["SITE HASH"])
+            .build();
+        assert!(dup.is_err());
+
+        let md5 = builder().site_command_with_feat("MD5", NoopHandler, ["SITE MD5"]).build();
+        assert!(md5.is_err());
+
+        let ordering = builder()
+            .site_command_with_feat("HASH", NoopHandler, ["SITE HASH"])
+            .user_detail_provider(Arc::new(DefaultUserDetailProvider))
+            .build();
+        assert!(ordering.is_err());
+        assert!(ordering.unwrap_err().to_string().contains("user_detail_provider"));
     }
 }
