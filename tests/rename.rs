@@ -35,7 +35,10 @@ async fn test_rename() {
     assert_eq!(Ok(addr.ip()), "127.0.0.1".parse());
     assert_ne!(addr.port(), 0);
 
-    send_to_server("STOR test.txt\r\n", &stream).await;
+    let src = format!("rename_src_{}.txt", uuid::Uuid::new_v4());
+    let dst = format!("rename_dst_{}.txt", uuid::Uuid::new_v4());
+
+    send_to_server(&format!("STOR {src}\r\n"), &stream).await;
     assert_eq!(read_from_server(&mut buffer, &stream).await, "150 Ready to receive data\r\n");
 
     let mut bin_stream = tcp_pasv_connect(addr).await.unwrap();
@@ -45,14 +48,17 @@ async fn test_rename() {
 
     assert_eq!(read_from_server(&mut buffer, &stream).await, "226 File successfully written\r\n");
 
-    send_to_server("RNFR test.txt\r\n", &stream).await;
+    send_to_server(&format!("RNFR {src}\r\n"), &stream).await;
     assert_eq!(
         read_from_server(&mut buffer, &stream).await,
         "350 Tell me, what would you like the new name to be?\r\n"
     );
 
-    send_to_server("RNTO foo\r\n", &stream).await;
+    send_to_server(&format!("RNTO {dst}\r\n"), &stream).await;
     assert_eq!(read_from_server(&mut buffer, &stream).await, "250 Renamed\r\n");
+
+    send_to_server(&format!("DELE {dst}\r\n"), &stream).await;
+    assert_eq!(read_from_server(&mut buffer, &stream).await, "250 Successfully removed\r\n");
 
     common::finalize().await;
 }
@@ -73,7 +79,8 @@ async fn test_rename_no_file() {
     send_to_server("PASS test\r\n", &stream).await;
     assert_eq!(read_from_server(&mut buffer, &stream).await, "230 User logged in, proceed\r\n");
 
-    send_to_server("RNFR test.txt\r\n", &stream).await;
+    let missing = format!("rename_missing_{}.txt", uuid::Uuid::new_v4());
+    send_to_server(&format!("RNFR {missing}\r\n"), &stream).await;
     assert_eq!(read_from_server(&mut buffer, &stream).await, "550 File not found\r\n");
 
     common::finalize().await;
