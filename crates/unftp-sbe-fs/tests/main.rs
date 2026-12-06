@@ -418,6 +418,7 @@ mod mdtm {
     }
 
     /// Get the modification time of a symlink
+    #[cfg(unix)]
     #[rstest]
     #[case::relative(harness(), false)]
     #[case::absolute(harness(), true)]

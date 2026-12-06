@@ -1,9 +1,19 @@
 //! A server that jails each connected session with Capsicum.
+#[cfg(unix)]
 use std::{ffi::OsString, path::Path, str::FromStr};
 
+#[cfg(unix)]
 use libunftp::ServerBuilder;
+#[cfg(unix)]
 use unftp_sbe_fs::Filesystem;
 
+#[cfg(not(unix))]
+fn main() {
+    eprintln!("cap-ftpd requires Unix connection helper support");
+    std::process::exit(1);
+}
+
+#[cfg(unix)]
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
     let addr = "127.0.0.1:2121";

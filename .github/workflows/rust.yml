@@ -95,6 +95,43 @@ jobs:
       - name: Build Docs
         run: cargo doc --workspace --no-deps
 
+  test-windows:
+    runs-on: windows-latest
+    name: Test on Windows
+    env:
+      RUSTFLAGS: -Dwarnings
+    steps:
+      - uses: ilammy/setup-nasm@v1
+      - name: Checkout sources
+        uses: actions/checkout@v3
+      - name: Install rust toolchain
+        uses: actions-rs/toolchain@v1
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          override: true
+          default: true
+          target: x86_64-pc-windows-msvc
+      - name: Run tests
+        run: cargo test --verbose --workspace --exclude unftp-sbe-gcs --no-fail-fast
+
+  test-macos:
+    runs-on: macos-latest
+    name: Test on macOS (ARM)
+    env:
+      RUSTFLAGS: -Dwarnings
+    steps:
+      - name: Checkout sources
+        uses: actions/checkout@v3
+      - name: Install rust toolchain
+        uses: actions-rs/toolchain@v1
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          override: true
+          default: true
+          target: aarch64-apple-darwin
+      - name: Run tests
+        run: cargo test --verbose --workspace --exclude unftp-sbe-gcs --no-fail-fast
+
   build-linux-gnu:
     runs-on: ubuntu-latest
     if: ${{ github.ref != 'refs/heads/master' }}

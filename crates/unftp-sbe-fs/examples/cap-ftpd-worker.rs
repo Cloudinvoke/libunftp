@@ -2,17 +2,24 @@
 //! a file descriptor for an already-connected an authenticated control socket.
 //! Do not invoke this program directly.  Rather, invoke it by examples/cap-ftpd
 #![allow(unsafe_code)]
+
+#[cfg(unix)]
 use cfg_if::cfg_if;
+#[cfg(unix)]
 use libunftp::Server;
+#[cfg(unix)]
 use std::{
     env,
     os::fd::{FromRawFd, RawFd},
     process::exit,
     sync::{Arc, Mutex},
 };
+#[cfg(unix)]
 use tokio::net::TcpStream;
+#[cfg(unix)]
 use unftp_sbe_fs::Filesystem;
 
+#[cfg(unix)]
 mod auth {
     use std::{
         collections::HashMap,
@@ -173,8 +180,10 @@ mod auth {
     }
 }
 
+#[cfg(unix)]
 use auth::{JsonFileAuthenticator, User};
 
+#[cfg(unix)]
 cfg_if! {
     if #[cfg(target_os = "freebsd")] {
         use std::{
@@ -221,6 +230,13 @@ cfg_if! {
     }
 }
 
+#[cfg(not(unix))]
+fn main() {
+    eprintln!("cap-ftpd-worker requires Unix file descriptor passing");
+    std::process::exit(1);
+}
+
+#[cfg(unix)]
 #[tokio::main(flavor = "current_thread")]
 #[allow(unused_mut)] // Not unused on all OSes.
 async fn main() {
