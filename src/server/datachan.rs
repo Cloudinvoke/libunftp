@@ -633,12 +633,13 @@ where
                 // Canonical forms: on a dual-stack listener an IPv4 client is an IPv4-mapped IPv6
                 // address on the control channel and a plain IPv4 one on an active data channel.
                 let controlchan_ip = session.source.ip().to_canonical();
-                if controlchan_ip != datachan_addr.ip().to_canonical() {
+                let datachan_ip = datachan_addr.ip().to_canonical();
+                if controlchan_ip != datachan_ip {
                     if let Err(err) = socket.shutdown().await {
                         slog::error!(
                             logger,
                             "Couldn't close datachannel for IP ({}) that does not match the IP({}) of the control channel: {:?}",
-                            datachan_addr.ip(),
+                            datachan_ip,
                             controlchan_ip,
                             err
                         )
@@ -646,7 +647,7 @@ where
                         slog::warn!(
                             logger,
                             "Closing datachannel for IP ({}) that does not match the IP({}) of the control channel.",
-                            datachan_addr.ip(),
+                            datachan_ip,
                             controlchan_ip
                         )
                     }
