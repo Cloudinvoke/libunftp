@@ -2,7 +2,7 @@
 
 ### Unreleased
 
-- Fix active mode for an IPv4 client of a dual-stack listener (`[::]`): its data connection was
+- [#616](https://github.com/Cloudinvoke/libunftp/pull/616) Fix active mode for an IPv4 client of a dual-stack listener (`[::]`): its data connection was
   closed as coming from another address than the control connection, and the transfer got no
   final reply.
 - [#610](https://github.com/Cloudinvoke/libunftp/pull/610) Fix proxy protocol mode using the load balancer's
