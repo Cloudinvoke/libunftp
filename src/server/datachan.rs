@@ -11,7 +11,7 @@ use crate::{
 };
 
 use crate::server::chancomms::DataChanCmd;
-use std::{path::PathBuf, sync::Arc};
+use std::{net::IpAddr, path::PathBuf, sync::Arc};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc::{Receiver, Sender};
@@ -632,8 +632,7 @@ where
             Ok(datachan_addr) => {
                 // Canonical forms: on a dual-stack listener an IPv4 client is an IPv4-mapped IPv6
                 // address on the control channel and a plain IPv4 one on an active data channel.
-                let controlchan_ip = session.source.ip().to_canonical();
-                let datachan_ip = datachan_addr.ip().to_canonical();
+                let (controlchan_ip, datachan_ip) = canonical_peer_ips(session.source.ip(), datachan_addr.ip());
                 if controlchan_ip != datachan_ip {
                     if let Err(err) = socket.shutdown().await {
                         slog::error!(
@@ -828,5 +827,42 @@ impl ListCommand {
             ListCommand::List => "list",
             ListCommand::Nlst => "nlst",
         }
+    }
+}
+
+fn canonical_peer_ips(control: IpAddr, data: IpAddr) -> (IpAddr, IpAddr) {
+    (control.to_canonical(), data.to_canonical())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::canonical_peer_ips;
+    use std::net::IpAddr;
+
+    #[test]
+    fn canonical_peer_ips_matches_ipv4_and_ipv4_mapped_ipv6() {
+        let mapped: IpAddr = "::ffff:127.0.0.1".parse().unwrap();
+        let plain: IpAddr = "127.0.0.1".parse().unwrap();
+
+        let (control, data) = canonical_peer_ips(mapped, plain);
+        assert_eq!(control, data);
+        assert_eq!(control, plain);
+
+        let (control, data) = canonical_peer_ips(plain, mapped);
+        assert_eq!(control, data);
+        assert_eq!(data, plain);
+    }
+
+    #[test]
+    fn canonical_peer_ips_rejects_different_hosts_and_address_families() {
+        let mapped_a: IpAddr = "::ffff:10.0.0.1".parse().unwrap();
+        let plain_b: IpAddr = "10.0.0.2".parse().unwrap();
+        let (control, data) = canonical_peer_ips(mapped_a, plain_b);
+        assert_ne!(control, data);
+
+        let v6_loopback: IpAddr = "::1".parse().unwrap();
+        let v4_loopback: IpAddr = "127.0.0.1".parse().unwrap();
+        let (control, data) = canonical_peer_ips(v6_loopback, v4_loopback);
+        assert_ne!(control, data);
     }
 }

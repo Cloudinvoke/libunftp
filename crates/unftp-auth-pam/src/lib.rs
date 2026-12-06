@@ -1,22 +1,24 @@
-#![cfg(target_family = "unix")]
-
 //! [`Authenticator`] implementation that authenticates against [`PAM`].
 //!
 //! [`Authenticator`]: unftp_core::auth::Authenticator
 //! [`PAM`]: https://en.wikipedia.org/wiki/Pluggable_authentication_module
 
+#[cfg(target_family = "unix")]
 use async_trait::async_trait;
+#[cfg(target_family = "unix")]
 use unftp_core::auth::{AuthenticationError, Authenticator, Credentials, Principal};
 
 /// [`Authenticator`] implementation that authenticates against [`PAM`].
 ///
 /// [`Authenticator`]: unftp_core::auth::Authenticator
 /// [`PAM`]: https://en.wikipedia.org/wiki/Pluggable_authentication_module
+#[cfg(target_family = "unix")]
 #[derive(Debug)]
 pub struct PamAuthenticator {
     service: String,
 }
 
+#[cfg(target_family = "unix")]
 impl PamAuthenticator {
     /// Initialize a new [`PamAuthenticator`] for the given PAM service.
     pub fn new<S: Into<String>>(service: S) -> Self {
@@ -25,6 +27,7 @@ impl PamAuthenticator {
     }
 }
 
+#[cfg(target_family = "unix")]
 #[async_trait]
 impl Authenticator for PamAuthenticator {
     #[allow(clippy::type_complexity)]
