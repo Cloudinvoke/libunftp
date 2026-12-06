@@ -177,6 +177,50 @@ impl From<bool> for FtpsClientAuth {
     }
 }
 
+/// The option to [`ServerBuilder::ftps_session_reuse`](crate::ServerBuilder::ftps_session_reuse).
+///
+/// Controls whether FTPS data connections must resume the TLS session established on the active
+/// control connection. Requiring session reuse mitigates FTPS connection-stealing attacks where a
+/// third party races the client to connect to an open passive data port.
+#[derive(Debug, PartialEq, Eq, Clone, Copy, Default)]
+pub enum FtpsSessionReuse {
+    /// Require every TLS data connection to resume the active control connection's TLS session.
+    ///
+    /// This is the default. At least one TLS session resumption mechanism
+    /// ([`TlsFlags::RESUMPTION_SESS_ID`] or [`TlsFlags::RESUMPTION_TICKETS`]) must be enabled when
+    /// FTPS is configured.
+    #[default]
+    Required,
+    /// Allow TLS data connections to either resume the active control connection's TLS session or
+    /// negotiate a fresh TLS handshake.
+    ///
+    /// Resumption state remains isolated per control connection, so a data connection can never
+    /// resume another control connection's TLS session.
+    Optional,
+}
+
+impl From<bool> for FtpsSessionReuse {
+    fn from(require: bool) -> Self {
+        match require {
+            true => FtpsSessionReuse::Required,
+            false => FtpsSessionReuse::Optional,
+        }
+    }
+}
+
+impl Display for FtpsSessionReuse {
+    fn fmt(&self, f: &mut Formatter) -> fmt::Result {
+        write!(
+            f,
+            "{}",
+            match self {
+                FtpsSessionReuse::Required => "TLS session reuse required on data connections",
+                FtpsSessionReuse::Optional => "TLS session reuse optional on data connections",
+            }
+        )
+    }
+}
+
 /// The options for [ServerBuilder::sitemd5](crate::ServerBuilder::sitemd5).
 /// Allow MD5 either to be used by all, logged in users only or no one.
 #[derive(Debug, PartialEq, Eq, Clone, Copy, Default)]

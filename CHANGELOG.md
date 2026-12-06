@@ -2,6 +2,27 @@
 
 ### Unreleased
 
+- **BREAKING**: [#621](https://github.com/Cloudinvoke/libunftp/pull/621) Enforce TLS session reuse on FTPS data connections by default to prevent data
+  connection stealing ([#320](https://github.com/Cloudinvoke/libunftp/issues/320)). Data
+  connections using TLS must now resume a TLS session established on the same control connection;
+  otherwise the transfer is rejected with `425 TLS session reuse required on data connection`
+  while keeping the control connection open.
+  - Added `options::FtpsSessionReuse` (`Required` by default, or `Optional`) and
+    `ServerBuilder::ftps_session_reuse`, which also accepts a `bool`. Servers that must support
+    legacy FTPS clients without TLS session resumption can opt out with
+    `.ftps_session_reuse(FtpsSessionReuse::Optional)` or `.ftps_session_reuse(false)`.
+  - `ServerBuilder::build()` now returns a configuration error when FTPS and
+    `FtpsSessionReuse::Required` are both active but neither `TlsFlags::RESUMPTION_SESS_ID` nor
+    `TlsFlags::RESUMPTION_TICKETS` (nor a custom ticketer/session store via `ftps_manual`) is
+    enabled.
+  - Isolated TLS session caches and session tickets per control connection so a session or ticket
+    from one control connection cannot be replayed on another, and removed the 5-minute idle cache
+    expiry (and the `moka` dependency) so long-lived control connections do not lose resumption
+    state mid-session.
+  - Verified that mTLS data connections present the same client certificate chain as their control
+    connection, added a 30-second TLS handshake timeout and graceful `425` error handling on data
+    connections (replacing `.unwrap()` panics), and updated legacy passive mode to skip mismatched-IP
+    connections until the passive accept deadline instead of aborting the listener.
 - [#627](https://github.com/Cloudinvoke/libunftp/pull/627) Return `550 Not a plain file` from
   `SIZE` when `Metadata::is_file()` is `false` (such as for directories), instead of replying
   with `213` and the stat length ([#626](https://github.com/Cloudinvoke/libunftp/issues/626)).

@@ -13,6 +13,7 @@ use crate::{
 };
 use async_trait::async_trait;
 use std::{fmt::Debug, io, net::SocketAddr, ops::RangeInclusive, time::Duration};
+use tokio::io::AsyncWriteExt;
 use tokio::net::TcpSocket;
 use tokio::sync::{
     mpsc::{Receiver, Sender, channel},
@@ -20,6 +21,7 @@ use tokio::sync::{
 };
 
 const BIND_RETRIES: u8 = 10;
+const PASSIVE_ACCEPT_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[async_trait]
 pub(crate) trait LegacyReplyProducer<Storage, User>: Send + Sync + Debug
@@ -105,15 +107,41 @@ where
     let reply = cmd.build_reply(&args, port).await?;
     if reply.is_positive() {
         setup_inter_loop_comms(args.session.clone(), args.tx_control_chan.clone()).await;
+        let control_ip = args.session.lock().await.client_addr().ip();
         // Open the data connection in a new task and process it.
         // We cannot await this since we first need to let the client know where to connect :-)
         tokio::spawn(async move {
             // Timeout if the client doesn't connect to the socket in a while, to avoid leaving the socket hanging open permanently.
-            let r = tokio::time::timeout(Duration::from_secs(15), listener.accept()).await;
-            match r {
-                Ok(Ok((socket, _socket_addr))) => datachan::spawn_processing(args.logger, args.session, socket, None).await,
-                Ok(Err(e)) => slog::error!(args.logger, "Error waiting for data connection: {}", e),
-                Err(_) => slog::warn!(args.logger, "Client did not connect to data port in time"),
+            // Keep accepting until the deadline if a peer from a mismatched IP races the client.
+            let deadline = tokio::time::Instant::now() + PASSIVE_ACCEPT_TIMEOUT;
+            loop {
+                match tokio::time::timeout_at(deadline, listener.accept()).await {
+                    Ok(Ok((mut socket, peer_addr))) => {
+                        let (controlchan_ip, datachan_ip) = datachan::canonical_peer_ips(control_ip, peer_addr.ip());
+                        if controlchan_ip != datachan_ip {
+                            slog::warn!(
+                                args.logger,
+                                "Closing datachannel for IP ({}) that does not match the IP({}) of the control channel.",
+                                datachan_ip,
+                                controlchan_ip
+                            );
+                            if let Err(err) = socket.shutdown().await {
+                                slog::debug!(args.logger, "Couldn't close rejected datachannel socket: {:?}", err);
+                            }
+                            continue;
+                        }
+                        datachan::spawn_processing(args.logger, args.session, socket, None).await;
+                        break;
+                    }
+                    Ok(Err(e)) => {
+                        slog::error!(args.logger, "Error waiting for data connection: {}", e);
+                        break;
+                    }
+                    Err(_) => {
+                        slog::warn!(args.logger, "Client did not connect to data port in time");
+                        break;
+                    }
+                }
             }
         });
     }

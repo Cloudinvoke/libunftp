@@ -2,8 +2,10 @@
 
 use super::{
     chancomms::{ControlChanMsg, DataChanMsg},
+    controlchan::{Reply, ReplyCode},
     tls::FtpsConfig,
 };
+use crate::options::FtpsSessionReuse;
 use crate::server::session::SharedSession;
 use crate::{
     auth::UserDetail,
@@ -11,6 +13,7 @@ use crate::{
 };
 
 use crate::server::chancomms::DataChanCmd;
+use rustls::HandshakeKind;
 use std::{net::IpAddr, path::PathBuf, sync::Arc};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::TcpStream;
@@ -18,6 +21,23 @@ use tokio::sync::mpsc::{Receiver, Sender};
 use tokio_rustls::TlsAcceptor;
 
 use crate::metrics;
+
+const DATA_TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
+
+#[derive(Debug)]
+struct DataTlsPolicy {
+    ftps_mode: FtpsConfig,
+    session_reuse: FtpsSessionReuse,
+    cmd_tls: bool,
+    control_cert_chain: Option<Vec<unftp_core::auth::ClientCert>>,
+}
+
+#[derive(Debug)]
+enum DataTlsError {
+    SessionReuseRequired,
+    ClientCertMismatch,
+    HandshakeFailed(std::io::Error),
+}
 
 #[derive(Debug)]
 struct DataCommandExecutor<Storage, User>
@@ -31,7 +51,7 @@ where
     pub control_msg_tx: Sender<ControlChanMsg>,
     pub storage: Arc<Storage>,
     pub cwd: PathBuf,
-    pub ftps_mode: FtpsConfig,
+    pub tls_policy: DataTlsPolicy,
     pub logger: slog::Logger,
     pub data_cmd_rx: Option<Receiver<DataChanCmd>>,
     pub data_abort_rx: Option<Receiver<()>>,
@@ -168,7 +188,13 @@ where
     async fn exec_retr(self, path: String, start_pos: u64) {
         let path = self.cwd.join(path);
         let tx: Sender<ControlChanMsg> = self.control_msg_tx.clone();
-        let mut output = Self::writer(self.socket, self.ftps_mode, "retr").await;
+        let mut output = match Self::writer(self.socket, self.tls_policy, &self.logger, "retr").await {
+            Ok(writer) => writer,
+            Err(err) => {
+                Self::report_tls_error(&self.logger, &tx, err).await;
+                return;
+            }
+        };
 
         let start_time = Instant::now();
         let result = self
@@ -263,17 +289,16 @@ where
     async fn exec_stor(self, path: String, start_pos: u64) {
         let path = self.cwd.join(path);
         let tx = self.control_msg_tx.clone();
+        let input = match Self::reader(self.socket, self.tls_policy, &self.logger, "stor").await {
+            Ok(reader) => reader,
+            Err(err) => {
+                Self::report_tls_error(&self.logger, &tx, err).await;
+                return;
+            }
+        };
 
         let start_time = Instant::now();
-        let put_result = self
-            .storage
-            .put(
-                (*self.user).as_ref().unwrap(),
-                Self::reader(self.socket, self.ftps_mode, "stor").await,
-                path.clone(),
-                start_pos,
-            )
-            .await;
+        let put_result = self.storage.put((*self.user).as_ref().unwrap(), input, path.clone(), start_pos).await;
         let duration = start_time.elapsed();
 
         match put_result {
@@ -322,6 +347,13 @@ where
     async fn exec_appe(self, path: String) {
         let path = self.cwd.join(&path);
         let tx = self.control_msg_tx.clone();
+        let input = match Self::reader(self.socket, self.tls_policy, &self.logger, "appe").await {
+            Ok(reader) => reader,
+            Err(err) => {
+                Self::report_tls_error(&self.logger, &tx, err).await;
+                return;
+            }
+        };
 
         // Get current file size, or 0 if file doesn't exist
         let start_pos = match self.storage.metadata((*self.user).as_ref().unwrap(), &path).await {
@@ -330,15 +362,7 @@ where
         };
 
         let start_time = Instant::now();
-        let put_result = self
-            .storage
-            .put(
-                (*self.user).as_ref().unwrap(),
-                Self::reader(self.socket, self.ftps_mode, "appe").await,
-                path.clone(),
-                start_pos,
-            )
-            .await;
+        let put_result = self.storage.put((*self.user).as_ref().unwrap(), input, path.clone(), start_pos).await;
         let duration = start_time.elapsed();
 
         match put_result {
@@ -381,7 +405,13 @@ where
     async fn exec_list_variant(self, path: Option<String>, command: ListCommand) {
         let path = self.resolve_path(path);
         let tx = self.control_msg_tx.clone();
-        let mut output = Self::writer(self.socket, self.ftps_mode.clone(), command.as_lower_str()).await;
+        let mut output = match Self::writer(self.socket, self.tls_policy, &self.logger, command.as_lower_str()).await {
+            Ok(writer) => writer,
+            Err(err) => {
+                Self::report_tls_error(&self.logger, &tx, err).await;
+                return;
+            }
+        };
 
         let start_time = Instant::now();
 
@@ -441,6 +471,9 @@ where
 
                         let err = Error::from(e);
                         categorize_and_register_error(&self.logger, &err, command.as_lower_str());
+                        if let Err(err) = tx.send(ControlChanMsg::ConnectionReset).await {
+                            slog::error!(self.logger, "Could not notify control channel of failed {}: {:?}", command.as_str(), err);
+                        }
                     }
                 }
             }
@@ -469,7 +502,13 @@ where
     async fn exec_mlsd(self, path: Option<String>) {
         let path = self.resolve_path(path);
         let tx = self.control_msg_tx.clone();
-        let mut output = Self::writer(self.socket, self.ftps_mode.clone(), "mlsd").await;
+        let mut output = match Self::writer(self.socket, self.tls_policy, &self.logger, "mlsd").await {
+            Ok(writer) => writer,
+            Err(err) => {
+                Self::report_tls_error(&self.logger, &tx, err).await;
+                return;
+            }
+        };
 
         let start_time = Instant::now();
 
@@ -535,7 +574,7 @@ where
                             HumanDuration(duration),
                             err
                         );
-                        if let Err(err) = tx.send(ControlChanMsg::WriteFailed).await {
+                        if let Err(err) = tx.send(ControlChanMsg::ConnectionReset).await {
                             slog::error!(self.logger, "Could not notify control channel of failed MLSD: {:?}", err);
                         }
                     }
@@ -561,35 +600,105 @@ where
     }
 
     #[tracing_attributes::instrument]
-    async fn writer(socket: TcpStream, ftps_mode: FtpsConfig, command: &'static str) -> Box<dyn AsyncWrite + Send + Unpin + Sync> {
-        match ftps_mode {
-            FtpsConfig::Off => Box::new(MeasuringWriter::new(socket, command)) as Box<dyn AsyncWrite + Send + Unpin + Sync>,
+    async fn accept_tls(
+        mut socket: TcpStream,
+        tls_config: Arc<rustls::ServerConfig>,
+        session_reuse: FtpsSessionReuse,
+        cmd_tls: bool,
+        control_cert_chain: Option<Vec<unftp_core::auth::ClientCert>>,
+        logger: &slog::Logger,
+    ) -> Result<tokio_rustls::server::TlsStream<TcpStream>, DataTlsError> {
+        if session_reuse == FtpsSessionReuse::Required && !cmd_tls {
+            slog::warn!(
+                logger,
+                "Rejecting data connection: control channel is not using TLS, so session reuse is impossible"
+            );
+            let _ = socket.shutdown().await;
+            return Err(DataTlsError::SessionReuseRequired);
+        }
+
+        let acceptor: TlsAcceptor = tls_config.into();
+        let mut tls_stream = match tokio::time::timeout(DATA_TLS_HANDSHAKE_TIMEOUT, acceptor.accept(socket)).await {
+            Ok(Ok(stream)) => stream,
+            Ok(Err(err)) => return Err(DataTlsError::HandshakeFailed(err)),
+            Err(_) => {
+                return Err(DataTlsError::HandshakeFailed(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "TLS handshake timed out on data connection",
+                )));
+            }
+        };
+
+        let server_conn = tls_stream.get_ref().1;
+
+        if session_reuse == FtpsSessionReuse::Required && server_conn.handshake_kind() != Some(HandshakeKind::Resumed) {
+            slog::warn!(
+                logger,
+                "Rejecting data connection: TLS session was not resumed from the control channel";
+                "handshake_kind" => format!("{:?}", server_conn.handshake_kind())
+            );
+            let _ = tls_stream.shutdown().await;
+            return Err(DataTlsError::SessionReuseRequired);
+        }
+
+        if let Some(ref control_certs) = control_cert_chain {
+            let matches = server_conn.peer_certificates().is_some_and(|data_certs| {
+                data_certs.len() == control_certs.len() && data_certs.iter().zip(control_certs.iter()).all(|(d, c)| d.as_ref() == c.0.as_slice())
+            });
+            if !matches {
+                slog::warn!(logger, "Rejecting data connection: TLS client certificate does not match control channel");
+                let _ = tls_stream.shutdown().await;
+                return Err(DataTlsError::ClientCertMismatch);
+            }
+        }
+
+        Ok(tls_stream)
+    }
+
+    async fn report_tls_error(logger: &slog::Logger, tx: &Sender<ControlChanMsg>, err: DataTlsError) {
+        let reply = match err {
+            DataTlsError::SessionReuseRequired => Reply::new(ReplyCode::CantOpenDataConnection, "TLS session reuse required on data connection"),
+            DataTlsError::ClientCertMismatch => Reply::new(ReplyCode::CantOpenDataConnection, "TLS client certificate does not match control connection"),
+            DataTlsError::HandshakeFailed(io_err) => {
+                slog::warn!(logger, "TLS handshake failed on data connection: {:?}", io_err);
+                Reply::new(ReplyCode::CantOpenDataConnection, "TLS handshake failed on data connection")
+            }
+        };
+        if let Err(send_err) = tx.send(ControlChanMsg::CommandChannelReply(reply)).await {
+            slog::warn!(logger, "Could not notify control channel of data TLS failure: {:?}", send_err);
+        }
+    }
+
+    #[tracing_attributes::instrument]
+    async fn writer(
+        socket: TcpStream,
+        policy: DataTlsPolicy,
+        logger: &slog::Logger,
+        command: &'static str,
+    ) -> Result<Box<dyn AsyncWrite + Send + Unpin + Sync>, DataTlsError> {
+        match policy.ftps_mode {
+            FtpsConfig::Off => Ok(Box::new(MeasuringWriter::new(socket, command)) as Box<dyn AsyncWrite + Send + Unpin + Sync>),
             FtpsConfig::Building { .. } => panic!("Illegal state"),
             FtpsConfig::On { tls_config } => {
-                let io = async move {
-                    let acceptor: TlsAcceptor = tls_config.into();
-                    let tls_stream = acceptor.accept(socket).await.unwrap();
-                    MeasuringWriter::new(tls_stream, command)
-                }
-                .await;
-                Box::new(io) as Box<dyn AsyncWrite + Send + Unpin + Sync>
+                let tls_stream = Self::accept_tls(socket, tls_config, policy.session_reuse, policy.cmd_tls, policy.control_cert_chain, logger).await?;
+                Ok(Box::new(MeasuringWriter::new(tls_stream, command)) as Box<dyn AsyncWrite + Send + Unpin + Sync>)
             }
         }
     }
 
     #[tracing_attributes::instrument]
-    async fn reader(socket: TcpStream, ftps_mode: FtpsConfig, command: &'static str) -> Box<dyn AsyncRead + Send + Unpin + Sync> {
-        match ftps_mode {
-            FtpsConfig::Off => Box::new(MeasuringReader::new(socket, command)) as Box<dyn AsyncRead + Send + Unpin + Sync>,
+    async fn reader(
+        socket: TcpStream,
+        policy: DataTlsPolicy,
+        logger: &slog::Logger,
+        command: &'static str,
+    ) -> Result<Box<dyn AsyncRead + Send + Unpin + Sync>, DataTlsError> {
+        match policy.ftps_mode {
+            FtpsConfig::Off => Ok(Box::new(MeasuringReader::new(socket, command)) as Box<dyn AsyncRead + Send + Unpin + Sync>),
             FtpsConfig::Building { .. } => panic!("Illegal state"),
             FtpsConfig::On { tls_config } => {
-                let io = async move {
-                    let acceptor: TlsAcceptor = tls_config.into();
-                    let tls_stream = acceptor.accept(socket).await.unwrap();
-                    MeasuringReader::new(tls_stream, command)
-                }
-                .await;
-                Box::new(io) as Box<dyn AsyncRead + Send + Unpin + Sync>
+                let tls_stream = Self::accept_tls(socket, tls_config, policy.session_reuse, policy.cmd_tls, policy.control_cert_chain, logger).await?;
+                Ok(Box::new(MeasuringReader::new(tls_stream, command)) as Box<dyn AsyncRead + Send + Unpin + Sync>)
             }
         }
     }
@@ -689,13 +798,19 @@ where
             }
         };
         let ftps_mode = if session.data_tls { session.ftps_config.clone() } else { FtpsConfig::Off };
+        let tls_policy = DataTlsPolicy {
+            ftps_mode,
+            session_reuse: session.ftps_session_reuse,
+            cmd_tls: session.cmd_tls,
+            control_cert_chain: session.cert_chain.clone(),
+        };
         let command_executor = DataCommandExecutor {
             user: session.user.clone(),
             socket,
             control_msg_tx,
             storage: Arc::clone(&session.storage),
             cwd: session.cwd.clone(),
-            ftps_mode,
+            tls_policy,
             logger,
             data_abort_rx: Some(data_abort_rx),
             data_cmd_rx: Some(data_cmd_rx),
@@ -836,7 +951,7 @@ impl ListCommand {
     }
 }
 
-fn canonical_peer_ips(control: IpAddr, data: IpAddr) -> (IpAddr, IpAddr) {
+pub(crate) fn canonical_peer_ips(control: IpAddr, data: IpAddr) -> (IpAddr, IpAddr) {
     (control.to_canonical(), data.to_canonical())
 }
 

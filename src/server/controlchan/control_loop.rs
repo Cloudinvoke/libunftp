@@ -23,7 +23,7 @@ use crate::{
             notify::EventDispatcherMiddleware,
         },
         failed_logins::FailedLoginsCache,
-        ftpserver::options::{FtpsRequired, PassiveHost, SharedBinder, SiteCommandHandler, SiteMd5},
+        ftpserver::options::{FtpsRequired, FtpsSessionReuse, PassiveHost, SharedBinder, SiteCommandHandler, SiteMd5},
         session::SharedSession,
         shutdown,
         tls::FtpsConfig,
@@ -103,6 +103,7 @@ where
     pub logger: slog::Logger,
     pub ftps_required_control_chan: FtpsRequired,
     pub ftps_required_data_chan: FtpsRequired,
+    pub ftps_session_reuse: FtpsSessionReuse,
     pub site_md5: SiteMd5,
     pub site_handlers: Arc<HashMap<String, Arc<dyn SiteCommandHandler<Storage, User>>>>,
     pub data_listener: Arc<dyn DataListener>,
@@ -134,6 +135,7 @@ where
         ftps_config,
         ftps_required_control_chan,
         ftps_required_data_chan,
+        ftps_session_reuse,
         collect_metrics,
         idle_session_timeout,
         logger,
@@ -147,12 +149,16 @@ where
         ..
     } = config;
 
+    // Give this control connection its own isolated TLS resumption state so that its data
+    // connections can only ever resume a TLS session established on this control connection.
+    let ftps_config = ftps_config.for_session();
     let tls_configured = matches!(ftps_config, FtpsConfig::On { .. });
     let storage_features = storage.supported_features();
     let (control_msg_tx, mut control_msg_rx): (Sender<ControlChanMsg>, Receiver<ControlChanMsg>) = channel(1);
     let local_addr = tcp_stream.local_addr()?;
     let mut session: Session<Storage, User> = Session::new(Arc::new(storage), tcp_stream.peer_addr()?)
         .ftps(ftps_config.clone())
+        .ftps_session_reuse(ftps_session_reuse)
         .metrics(collect_metrics)
         .control_msg_tx(control_msg_tx.clone())
         .control_connection(control_connection)
