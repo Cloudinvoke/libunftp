@@ -659,3 +659,77 @@ async fn legacy_passive_mode_skips_mismatched_ip_and_accepts_legitimate_client()
     .await
     .unwrap();
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn data_tls_requirement_covers_setup_transfers_and_downgrades() {
+    use libunftp::options::FtpsRequired;
+
+    for (requirement, addr) in [
+        (FtpsRequired::All, "127.0.0.1:2176"),
+        (FtpsRequired::Accounts, "127.0.0.1:2177"),
+        (FtpsRequired::None, "127.0.0.1:2178"),
+    ] {
+        let root = TempRoot::new("data_tls_policy");
+        let path = root.0.clone();
+        let server = ServerBuilder::new(Box::new(move || Filesystem::new(path.clone()).unwrap()))
+            .ftps(CERTS, KEY)
+            .ftps_required(FtpsRequired::None, requirement)
+            .active_passive_mode(ActivePassiveMode::ActiveAndPassive)
+            .build()
+            .unwrap();
+        tokio::spawn(server.listen(addr));
+        for _ in 0..50 {
+            if tokio::net::TcpStream::connect(addr).await.is_ok() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        tokio::task::spawn_blocking(move || {
+            for username in ["account", "anonymous"] {
+                let mut client = FtpsControlClient::connect_tls_only(addr, client_config());
+                assert!(client.cmd(&format!("USER {username}")).starts_with("331"));
+                assert!(client.cmd("PASS test").starts_with("230"));
+                assert!(client.cmd("PBSZ 0").starts_with("200"));
+                let required = requirement == FtpsRequired::All || (requirement == FtpsRequired::Accounts && username != "anonymous");
+                if required {
+                    for command in [
+                        "PASV",
+                        "EPSV",
+                        "PORT 127,0,0,1,200,1",
+                        "EPRT |1|127.0.0.1|51201|",
+                        "RETR absent",
+                        "STOR absent",
+                        "APPE absent",
+                        "STOU",
+                        "LIST",
+                        "NLST",
+                        "MLSD",
+                    ] {
+                        let reply = client.cmd(command);
+                        assert!(reply.starts_with("534"), "{requirement:?} {command}: {reply:?}");
+                    }
+                }
+                assert!(client.cmd("PROT P").starts_with("200"));
+                client.pasv();
+                assert!(client.cmd("PROT C").starts_with("200"));
+                if required {
+                    for command in ["RETR absent", "STOR absent", "APPE absent", "STOU", "LIST", "NLST", "MLSD"] {
+                        assert!(client.cmd(command).starts_with("534"), "downgraded {command}");
+                    }
+                    assert!(client.cmd("PROT P").starts_with("200"));
+                    let (reply, _) = client.download("LIST", client.config.clone());
+                    assert!(reply.starts_with("226"), "protected transfer: {reply:?}");
+                } else {
+                    let data_addr = client.pasv();
+                    let mut data = TcpStream::connect(data_addr).unwrap();
+                    data.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                    assert!(client.cmd("LIST").starts_with("150"));
+                    data.read_to_end(&mut Vec::new()).unwrap();
+                    assert!(client.read_reply().starts_with("226"));
+                }
+            }
+        })
+        .await
+        .unwrap();
+    }
+}

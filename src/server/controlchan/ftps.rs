@@ -107,40 +107,37 @@ where
     Next: ControlChanMiddleware,
 {
     async fn handle(&mut self, event: Event) -> Result<Reply, ControlChanError> {
-        match (self.ftps_requirement, event) {
-            (FtpsRequired::None, event) => self.next.handle(event).await,
-            (FtpsRequired::All, event) => match event {
-                Event::Command(Command::Pasv) => {
-                    let is_tls = async {
-                        let session = self.session.lock().await;
-                        session.data_tls
-                    }
-                    .await;
-                    match is_tls {
-                        true => self.next.handle(event).await,
-                        false => Ok(Reply::new(ReplyCode::FtpsRequired, "A TLS connection is required on the data channel")),
-                    }
-                }
-                _ => self.next.handle(event).await,
-            },
-            (FtpsRequired::Accounts, event) => match event {
-                Event::Command(Command::Pasv) => {
-                    let (is_tls, username_opt) = async {
-                        let session = self.session.lock().await;
-                        (session.cmd_tls, session.username.clone())
-                    }
-                    .await;
-
-                    let username: String = username_opt.ok_or_else(|| ControlChanError::new(ControlChanErrorKind::IllegalState))?;
-                    let is_anonymous = is_anonymous_user(username)?;
-                    match (is_tls, is_anonymous) {
-                        (true, _) | (false, true) => self.next.handle(event).await,
-                        _ => Ok(Reply::new(ReplyCode::FtpsRequired, "A TLS connection is required on the data channel")),
-                    }
-                }
-                _ => self.next.handle(event).await,
-            },
+        // RFC 4217 section 9: protection policy must also be checked for each transfer,
+        // since PROT can change after data-channel setup.
+        // https://www.rfc-editor.org/rfc/rfc4217#section-9
+        let uses_data_channel = matches!(
+            &event,
+            Event::Command(
+                Command::Pasv
+                    | Command::Epsv
+                    | Command::Port { .. }
+                    | Command::Eprt { .. }
+                    | Command::Retr { .. }
+                    | Command::Stor { .. }
+                    | Command::Appe { .. }
+                    | Command::Stou
+                    | Command::List { .. }
+                    | Command::Nlst { .. }
+                    | Command::Mlsd { .. }
+            )
+        );
+        if uses_data_channel && self.ftps_requirement != FtpsRequired::None {
+            let session = self.session.lock().await;
+            let required = match self.ftps_requirement {
+                FtpsRequired::All => true,
+                FtpsRequired::Accounts => session.username.as_ref().is_some_and(|username| username != "anonymous"),
+                FtpsRequired::None => false,
+            };
+            if required && !session.data_tls {
+                return Ok(Reply::new(ReplyCode::FtpsRequired, "A TLS connection is required on the data channel"));
+            }
         }
+        self.next.handle(event).await
     }
 }
 
