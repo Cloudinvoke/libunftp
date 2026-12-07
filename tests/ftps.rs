@@ -332,29 +332,29 @@ async fn assert_required_session_reuse_flow(
         assert!(retr2_reply.starts_with("226"), "expected 226 on second resumed RETR, got: {retr2_reply:?}");
         assert_eq!(retr2_body, payload);
 
-        // 2. Fresh TLS handshake (no session resumption) on STOR is rejected with 425, does not
+        // 2. Fresh TLS handshake (no session resumption) on STOR is rejected with 522, does not
         // write the file, and keeps the control channel usable.
         let no_resume_cfg = client_config_for(client_versions, false);
         let rejected_stor = victim.stor("unauth.txt", b"should not be stored", no_resume_cfg.clone());
-        assert!(rejected_stor.starts_with("425"), "expected 425 on non-resumed STOR, got: {rejected_stor:?}");
+        assert!(rejected_stor.starts_with("522"), "expected 522 on non-resumed STOR, got: {rejected_stor:?}");
         assert!(!root_path.join("unauth.txt").exists(), "rejected STOR must not create the file on storage");
-        assert!(victim.cmd("NOOP").starts_with("200"), "control channel should remain usable after 425");
+        assert!(victim.cmd("NOOP").starts_with("200"), "control channel should remain usable after 522");
 
-        // Fresh TLS handshake on LIST is also rejected with 425 and leaks no listing data.
+        // Fresh TLS handshake on LIST is also rejected with 522 and leaks no listing data.
         let (rejected_list, leaked_list) = victim.download("LIST", no_resume_cfg);
-        assert!(rejected_list.starts_with("425"), "expected 425 on non-resumed LIST, got: {rejected_list:?}");
+        assert!(rejected_list.starts_with("522"), "expected 522 on non-resumed LIST, got: {rejected_list:?}");
         assert!(leaked_list.is_empty(), "rejected LIST must not leak directory data");
 
         // 3. Cross-session connection stealing: an attacker opens a separate control connection,
         // completes AUTH TLS to obtain a valid server-issued TLS session/ticket, and tries to
-        // present that session on the victim's passive data port. It must be rejected with 425.
+        // present that session on the victim's passive data port. It must be rejected with 522.
         let attacker_cfg = client_config_for(client_versions, true);
         let _attacker = FtpsControlClient::connect_tls_only(addr, attacker_cfg.clone());
 
         let (stolen_reply, stolen_data) = victim.download("RETR hello.txt", attacker_cfg);
         assert!(
-            stolen_reply.starts_with("425"),
-            "expected 425 when presenting another control session's TLS session, got: {stolen_reply:?}"
+            stolen_reply.starts_with("522"),
+            "expected 522 when presenting another control session's TLS session, got: {stolen_reply:?}"
         );
         assert!(stolen_data.is_empty(), "cross-session TLS ticket/ID must not leak file contents");
 
@@ -566,7 +566,7 @@ async fn active_mode_port_enforces_tls_session_reuse() {
         assert_eq!(body, b"active ftps data");
         assert!(client.read_reply().starts_with("226"));
 
-        // 2. Non-resumed active-mode RETR is rejected with 425.
+        // 2. Non-resumed active-mode RETR is rejected with 522.
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let port_reply = client.cmd(&format!("PORT 127,0,0,1,{},{}", port >> 8, port & 0xff));
@@ -586,7 +586,7 @@ async fn active_mode_port_enforces_tls_session_reuse() {
         drop(data_tcp);
         assert!(leaked.is_empty(), "non-resumed active RETR must not leak data");
         let final_reply = client.read_reply();
-        assert!(final_reply.starts_with("425"), "expected 425 on non-resumed active RETR, got: {final_reply:?}");
+        assert!(final_reply.starts_with("522"), "expected 522 on non-resumed active RETR, got: {final_reply:?}");
     })
     .await
     .unwrap();

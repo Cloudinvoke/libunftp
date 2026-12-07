@@ -5,8 +5,9 @@
 - **BREAKING**: [#621](https://github.com/Cloudinvoke/libunftp/pull/621) Enforce TLS session reuse on FTPS data connections by default to prevent data
   connection stealing ([#320](https://github.com/Cloudinvoke/libunftp/issues/320)). Data
   connections using TLS must now resume a TLS session established on the same control connection;
-  otherwise the transfer is rejected with `425 TLS session reuse required on data connection`
-  while keeping the control connection open.
+  otherwise the transfer is rejected with `522 TLS session reuse required on data connection`
+  ([RFC 4217 §10.2](https://www.rfc-editor.org/rfc/rfc4217#section-10.2)) while keeping the control
+  connection open.
   - Added `options::FtpsSessionReuse` (`Required` by default, or `Optional`) and
     `ServerBuilder::ftps_session_reuse`, which also accepts a `bool`. Servers that must support
     legacy FTPS clients without TLS session resumption can opt out with
@@ -16,12 +17,19 @@
     `TlsFlags::RESUMPTION_TICKETS` (nor a custom ticketer/session store via `ftps_manual`) is
     enabled.
   - Isolated TLS session caches and session tickets per control connection so a session or ticket
-    from one control connection cannot be replayed on another, and removed the 5-minute idle cache
-    expiry (and the `moka` dependency) so long-lived control connections do not lose resumption
-    state mid-session.
+    from one control connection cannot be replayed on another, forced `max_early_data_size = 0` to
+    prevent 0-RTT replay, and removed the 5-minute idle cache expiry (and the `moka` dependency) so
+    long-lived control connections do not lose resumption state mid-session. Note for experimental
+    `ftps_manual` callers: any custom `StoresServerSessions` implementation with `can_cache() == true`
+    is now replaced by the isolated per-connection cache.
+  - Dropped `TlsFlags::RESUMPTION_TICKETS` from `TlsFlags::default()` (keeping
+    `TlsFlags::RESUMPTION_SESS_ID`, which handles both TLS 1.2 session IDs and TLS 1.3 stateful
+    tickets in the per-connection cache) so long-lived control connections do not fail after
+    `rustls`'s 6–12 hour ticket key rotation.
   - Verified that mTLS data connections present the same client certificate chain as their control
-    connection, added a 30-second TLS handshake timeout and graceful `425` error handling on data
-    connections (replacing `.unwrap()` panics), and updated legacy passive mode to skip mismatched-IP
+    connection, added a 30-second TLS handshake timeout and graceful `522` error handling on data
+    connections (replacing `.unwrap()` panics), rejected `PROT P` with `534` on plaintext control
+    connections when reuse is required, and updated legacy passive mode to skip mismatched-IP
     connections until the passive accept deadline instead of aborting the listener.
 - [#627](https://github.com/Cloudinvoke/libunftp/pull/627) Return `550 Not a plain file` from
   `SIZE` when `Metadata::is_file()` is `false` (such as for directories), instead of replying

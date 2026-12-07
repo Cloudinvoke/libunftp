@@ -53,6 +53,8 @@ where
             }
             (true, ProtParam::Private) => {
                 let mut session = args.session.lock().await;
+                // Note: once `CCC` is implemented, this should check whether `AUTH TLS` completed
+                // on this control connection rather than `!session.cmd_tls` (RFC 4217 §10.2).
                 if session.ftps_session_reuse == FtpsSessionReuse::Required && !session.cmd_tls {
                     return Ok(Reply::new(
                         ReplyCode::FtpsRequired,

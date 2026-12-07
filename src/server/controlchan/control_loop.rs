@@ -151,7 +151,7 @@ where
 
     // Give this control connection its own isolated TLS resumption state so that its data
     // connections can only ever resume a TLS session established on this control connection.
-    let ftps_config = ftps_config.for_session();
+    let ftps_config = ftps_config.for_control_connection();
     let tls_configured = matches!(ftps_config, FtpsConfig::On { .. });
     let storage_features = storage.supported_features();
     let (control_msg_tx, mut control_msg_rx): (Sender<ControlChanMsg>, Receiver<ControlChanMsg>) = channel(1);

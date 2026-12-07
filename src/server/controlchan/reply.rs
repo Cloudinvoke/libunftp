@@ -162,7 +162,8 @@ pub enum ReplyCode {
     BadCommandSequence = 503,
     /// 504 Command not implemented for that parameter.
     CommandNotImplementedForParameter = 504,
-    /// 522 Extended Port failure: unsupported network protocol (RFC 2428).
+    /// 522 Extended Port failure: unsupported network protocol (RFC 2428), or TLS negotiation
+    /// failed / was unacceptable on the data connection (RFC 4217 §10.2).
     UnsupportedNetworkProtocol = 522,
     /// 530 Not logged in.
     NotLoggedIn = 530,
@@ -180,6 +181,11 @@ pub enum ReplyCode {
     ExceededStorageAllocation = 552,
     /// 553 Requested action not taken. File name not allowed.
     BadFileName = 553,
+}
+
+impl ReplyCode {
+    /// 522 Data connection TLS negotiation failed or was unacceptable (RFC 4217 §10.2).
+    pub const TLS_NEGOTIATION_FAILED: Self = Self::UnsupportedNetworkProtocol;
 }
 
 impl Reply {

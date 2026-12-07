@@ -608,6 +608,11 @@ where
         control_cert_chain: Option<Vec<unftp_core::auth::ClientCert>>,
         logger: &slog::Logger,
     ) -> Result<tokio_rustls::server::TlsStream<TcpStream>, DataTlsError> {
+        // Defense in depth (PROT P already rejects plaintext control channels under `Required`).
+        // Note: once `CCC` (Clear Command Channel) is implemented, this must check "AUTH TLS
+        // completed on this connection" rather than `!cmd_tls` ("control channel currently
+        // encrypted"), because RFC 4217 §10.2 allows resuming the TLS session of a cleared control
+        // connection.
         if session_reuse == FtpsSessionReuse::Required && !cmd_tls {
             slog::warn!(
                 logger,
@@ -656,12 +661,14 @@ where
     }
 
     async fn report_tls_error(logger: &slog::Logger, tx: &Sender<ControlChanMsg>, err: DataTlsError) {
+        // RFC 4217 §10.2: if the server rejects or fails TLS negotiation on the data connection,
+        // close the data port and follow `150` with a `522` reply.
         let reply = match err {
-            DataTlsError::SessionReuseRequired => Reply::new(ReplyCode::CantOpenDataConnection, "TLS session reuse required on data connection"),
-            DataTlsError::ClientCertMismatch => Reply::new(ReplyCode::CantOpenDataConnection, "TLS client certificate does not match control connection"),
+            DataTlsError::SessionReuseRequired => Reply::new(ReplyCode::TLS_NEGOTIATION_FAILED, "TLS session reuse required on data connection"),
+            DataTlsError::ClientCertMismatch => Reply::new(ReplyCode::TLS_NEGOTIATION_FAILED, "TLS client certificate does not match control connection"),
             DataTlsError::HandshakeFailed(io_err) => {
                 slog::warn!(logger, "TLS handshake failed on data connection: {:?}", io_err);
-                Reply::new(ReplyCode::CantOpenDataConnection, "TLS handshake failed on data connection")
+                Reply::new(ReplyCode::TLS_NEGOTIATION_FAILED, "TLS handshake failed on data connection")
             }
         };
         if let Err(send_err) = tx.send(ControlChanMsg::CommandChannelReply(reply)).await {
