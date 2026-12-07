@@ -160,6 +160,14 @@ where
         next: event_chain,
     };
 
+    // The data-channel TLS check must run after authentication so that unauthenticated
+    // data commands get 530 rather than 534.
+    let event_chain = FtpsDataChanEnforcerMiddleware {
+        session: shared_session.clone(),
+        ftps_requirement: ftps_required_data_chan,
+        next: event_chain,
+    };
+
     let event_chain = AuthMiddleware {
         session: shared_session.clone(),
         next: event_chain,
@@ -168,12 +176,6 @@ where
     let event_chain = FtpsControlChanEnforcerMiddleware {
         session: shared_session.clone(),
         ftps_requirement: ftps_required_control_chan,
-        next: event_chain,
-    };
-
-    let event_chain = FtpsDataChanEnforcerMiddleware {
-        session: shared_session.clone(),
-        ftps_requirement: ftps_required_data_chan,
         next: event_chain,
     };
 

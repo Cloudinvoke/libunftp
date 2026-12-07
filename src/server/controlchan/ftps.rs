@@ -133,7 +133,7 @@ where
             let session = self.session.lock().await;
             let required = match self.ftps_requirement {
                 FtpsRequired::All => true,
-                FtpsRequired::Accounts => session.username.as_ref().is_some_and(|username| username != "anonymous"),
+                FtpsRequired::Accounts => session.username.as_deref() != Some("anonymous"),
                 FtpsRequired::None => false,
             };
             if required && !session.data_tls {

@@ -1276,3 +1276,57 @@ async fn auth_tls_rejects_plaintext_without_stalling() {
     .await
     .unwrap();
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn unauthenticated_data_commands_return_530_before_data_tls_check() {
+    use libunftp::options::FtpsRequired;
+
+    for (requirement, addr) in [(FtpsRequired::All, "127.0.0.1:2179"), (FtpsRequired::Accounts, "127.0.0.1:2180")] {
+        let root = TempRoot::new("data_tls_unauth");
+        let path = root.0.clone();
+        let server = ServerBuilder::new(Box::new(move || Filesystem::new(path.clone()).unwrap()))
+            .ftps(CERTS, KEY)
+            .ftps_required(FtpsRequired::None, requirement)
+            .active_passive_mode(ActivePassiveMode::ActiveAndPassive)
+            .build()
+            .unwrap();
+        tokio::spawn(server.listen(addr));
+        for _ in 0..50 {
+            if tokio::net::TcpStream::connect(addr).await.is_ok() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        tokio::task::spawn_blocking(move || {
+            // Before any login, and (for Accounts) after USER with a non-anonymous name.
+            let mut client = FtpsControlClient::connect_tls_only(addr, client_config());
+            let mut logins = vec![None];
+            if requirement == FtpsRequired::Accounts {
+                logins.push(Some("account"));
+            }
+            for username in logins {
+                if let Some(username) = username {
+                    assert!(client.cmd(&format!("USER {username}")).starts_with("331"));
+                }
+                for command in [
+                    "PASV",
+                    "EPSV",
+                    "PORT 127,0,0,1,200,1",
+                    "EPRT |1|127.0.0.1|51201|",
+                    "RETR absent",
+                    "STOR absent",
+                    "APPE absent",
+                    "STOU",
+                    "LIST",
+                    "NLST",
+                    "MLSD",
+                ] {
+                    let reply = client.cmd(command);
+                    assert!(reply.starts_with("530"), "{requirement:?} {command} before login: {reply:?}");
+                }
+            }
+        })
+        .await
+        .unwrap();
+    }
+}
