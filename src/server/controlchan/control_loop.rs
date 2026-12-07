@@ -21,10 +21,11 @@ use crate::{
             log::LoggingMiddleware,
             middleware::ControlChanMiddleware,
             notify::EventDispatcherMiddleware,
+            transport::{ControlChannel, ControlStream, accept_tls, downgrade_tls},
         },
         failed_logins::FailedLoginsCache,
         ftpserver::options::{FtpsRequired, FtpsSessionReuse, PassiveHost, SharedBinder, SiteCommandHandler, SiteMd5},
-        session::SharedSession,
+        session::{ControlChannelTls, SharedSession},
         shutdown,
         tls::FtpsConfig,
     },
@@ -32,10 +33,8 @@ use crate::{
 };
 use async_trait::async_trait;
 use futures_util::{SinkExt, StreamExt};
-use rustls::ServerConnection;
 use std::{collections::HashMap, net::SocketAddr, ops::RangeInclusive, sync::Arc, time::Duration};
 use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWrite},
     net::TcpStream,
     sync::{
         Mutex,
@@ -43,46 +42,12 @@ use tokio::{
     },
     task::JoinHandle,
 };
-use tokio_util::codec::{Decoder, Framed};
+use tokio_util::codec::Decoder;
 
-trait AsyncReadAsyncWriteSendUnpin: AsyncRead + AsyncWrite + Send + Unpin {}
-
-impl<T: AsyncRead + AsyncWrite + Send + Unpin> AsyncReadAsyncWriteSendUnpin for T {}
-
-type ControlChannel = Framed<Box<dyn AsyncReadAsyncWriteSendUnpin>, FtpCodec>;
-
-/// Runs the server side of the TLS handshake on the control connection after the 234 reply to
-/// `AUTH TLS`. Returns the secured connection and the client's certificate chain, if it sent one.
-///
-/// Bytes the client sent after the `AUTH TLS` line that the codec has already read (the start of
-/// the handshake, sent together with the command) are handed to the TLS acceptor, not dropped.
-async fn accept_tls(
-    channel: ControlChannel,
-    ftps_config: &FtpsConfig,
-) -> std::io::Result<(Box<dyn AsyncReadAsyncWriteSendUnpin>, Option<Vec<unftp_core::auth::ClientCert>>)> {
-    let acceptor: tokio_rustls::TlsAcceptor = match ftps_config {
-        FtpsConfig::On { tls_config } => tls_config.clone().into(),
-        _ => panic!("Could not create TLS acceptor. Illegal program state"),
-    };
-    let parts = channel.into_parts();
-    if parts.read_buf.is_empty() {
-        Ok(secured(acceptor.accept(parts.io).await?))
-    } else {
-        let (read, write) = tokio::io::split(parts.io);
-        let io = tokio::io::join(std::io::Cursor::new(parts.read_buf).chain(read), write);
-        Ok(secured(acceptor.accept(io).await?))
-    }
-}
-
-fn secured<IO>(stream: tokio_rustls::server::TlsStream<IO>) -> (Box<dyn AsyncReadAsyncWriteSendUnpin>, Option<Vec<unftp_core::auth::ClientCert>>)
-where
-    IO: AsyncRead + AsyncWrite + Send + Unpin + 'static,
-{
-    let connection: &ServerConnection = stream.get_ref().1;
-    let cert_chain = connection
-        .peer_certificates()
-        .map(|certs| certs.iter().map(|c| unftp_core::auth::ClientCert(c.as_ref().to_vec())).collect());
-    (Box::new(stream), cert_chain)
+enum ControlChannelTransition {
+    None,
+    UpgradeToTls,
+    DowngradeToPlaintext,
 }
 
 #[derive(Debug, Clone)]
@@ -224,7 +189,7 @@ where
     };
 
     let codec = FtpCodec::new();
-    let cmd_and_reply_stream: Framed<Box<dyn AsyncReadAsyncWriteSendUnpin>, FtpCodec> = codec.framed(Box::new(tcp_stream));
+    let cmd_and_reply_stream: ControlChannel = codec.framed(ControlStream::plain(tcp_stream));
     let (mut reply_sink, mut command_source) = cmd_and_reply_stream.split();
 
     reply_sink.send(Reply::new(ReplyCode::ServiceReady, config.greeting)).await?;
@@ -286,21 +251,34 @@ where
                     }
 
                     let auth_tls = matches!(event, Event::Command(Command::Auth { protocol: AuthParam::Tls }));
-
-                    // TODO: Handle Event::InternalMsg(InternalMsg::PlaintextControlChannel)
+                    let clear_cmd_chan = matches!(event, Event::Command(Command::Ccc));
 
                     let handle_result = match event_chain.handle(event).await {
                         Err(e) => Err(e),
                         Ok(reply) => {
-                            let start_tls = auth_tls
+                            let transition = if auth_tls
                                 && matches!(
                                     reply,
                                     Reply::CodeAndMsg {
                                         code: ReplyCode::AuthOkayNoDataNeeded,
                                         ..
                                     }
-                                );
-                            reply_sink.send(reply).await.map(|()| start_tls)
+                                ) {
+                                ControlChannelTransition::UpgradeToTls
+                            } else if clear_cmd_chan
+                                && matches!(
+                                    reply,
+                                    Reply::CodeAndMsg {
+                                        code: ReplyCode::CommandOkay,
+                                        ..
+                                    }
+                                )
+                            {
+                                ControlChannelTransition::DowngradeToPlaintext
+                            } else {
+                                ControlChannelTransition::None
+                            };
+                            reply_sink.send(reply).await.map(|()| transition)
                         }
                     };
 
@@ -309,8 +287,8 @@ where
                             slog::warn!(logger, "Event handler chain error: {:?}. Closing control connection", chan_err);
                             return;
                         }
-                        Ok(false) => {}
-                        Ok(true) => {
+                        Ok(ControlChannelTransition::None) => {}
+                        Ok(ControlChannelTransition::UpgradeToTls) => {
                             // The 234 reply to AUTH TLS is out and the client starts the TLS
                             // handshake right after reading it, so TLS starts here, before
                             // anything else is read from the plain connection.
@@ -331,6 +309,28 @@ where
                             command_source = src;
 
                             if let Err(chan_err) = event_chain.handle(Event::InternalMsg(ControlChanMsg::SecureControlChannel)).await {
+                                slog::warn!(logger, "Event handler chain error: {:?}. Closing control connection", chan_err);
+                                return;
+                            }
+                        }
+                        Ok(ControlChannelTransition::DowngradeToPlaintext) => {
+                            // The 200 reply to CCC is out over TLS; shut down the TLS layer on
+                            // the socket while leaving the underlying TCP stream open in plaintext
+                            // (RFC 4217 §5).
+                            slog::info!(logger, "Downgrading control channel to plaintext after CCC");
+                            let channel = reply_sink.reunite(command_source).expect("halves of the same control channel");
+                            let io = match downgrade_tls(channel).await {
+                                Ok(downgraded) => downgraded,
+                                Err(err) => {
+                                    slog::warn!(logger, "Closing control channel. Could not downgrade from TLS: {}", err);
+                                    return;
+                                }
+                            };
+                            let (sink, src) = FtpCodec::new().framed(io).split();
+                            reply_sink = sink;
+                            command_source = src;
+
+                            if let Err(chan_err) = event_chain.handle(Event::InternalMsg(ControlChanMsg::PlaintextControlChannel)).await {
                                 slog::warn!(logger, "Event handler chain error: {:?}. Closing control connection", chan_err);
                                 return;
                             }
@@ -429,12 +429,12 @@ where
             ExitControlLoop => Ok(Reply::none()),
             SecureControlChannel => {
                 let mut session = self.session.lock().await;
-                session.cmd_tls = true;
+                session.cmd_tls = ControlChannelTls::Active;
                 Ok(Reply::none())
             }
             PlaintextControlChannel => {
                 let mut session = self.session.lock().await;
-                session.cmd_tls = false;
+                session.cmd_tls = ControlChannelTls::Cleared;
                 Ok(Reply::none())
             }
             MkDirSuccess { path } => Ok(Reply::new_with_string(ReplyCode::DirCreated, path)),
