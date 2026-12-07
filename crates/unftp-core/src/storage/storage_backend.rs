@@ -40,7 +40,9 @@ pub trait Metadata {
     /// Returns true if the path is a directory.
     fn is_dir(&self) -> bool;
 
-    /// Returns true if the path is a file.
+    /// Returns true if the path is a regular file that can be retrieved with `RETR`.
+    ///
+    /// The `SIZE` command replies with `550` for paths where this returns `false`.
     fn is_file(&self) -> bool;
 
     /// Returns true if the path is a symbolic link.

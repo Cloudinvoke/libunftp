@@ -75,7 +75,8 @@ async fn size_returns_length_for_files_and_550_for_directories() {
     send_to_server("SIZE .\r\n", &control).await;
     assert_eq!(read_from_server(&mut reply, &control).await, "550 Not a plain file\r\n");
 
-    // Symlinks are not regular files (and symlink_metadata.len() is the link target string length).
+    // The fs backend's metadata doesn't follow symlinks yet (#628), so SIZE can't report the
+    // target size and returns 550 rather than symlink_metadata.len() (the link target string length).
     #[cfg(unix)]
     {
         send_to_server("SIZE link_to_file\r\n", &control).await;

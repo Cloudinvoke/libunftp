@@ -2,6 +2,9 @@
 
 ### Unreleased
 
+- [#627](https://github.com/Cloudinvoke/libunftp/pull/627) Return `550 Not a plain file` from
+  `SIZE` when `Metadata::is_file()` is `false` (such as for directories), instead of replying
+  with `213` and the stat length ([#626](https://github.com/Cloudinvoke/libunftp/issues/626)).
 - [#615](https://github.com/Cloudinvoke/libunftp/pull/615) Refuse a `PORT` that names an address other than the client's own, or a port below 1024, with
   `501` and without connecting ([RFC 2577](https://www.rfc-editor.org/rfc/rfc2577)). Before, in
   active mode the server connected to any address a client named, so a client could probe the
