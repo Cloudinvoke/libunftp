@@ -29,10 +29,10 @@ use thiserror::Error;
 /// Maximum number of TLS sessions retained per FTP control connection when server-side session
 /// caching is enabled. A single control connection only needs a handful of entries (the control
 /// handshake plus any TLS 1.3 stateful tickets).
-const PER_SESSION_CACHE_CAPACITY: usize = 16;
+const PER_CONNECTION_CACHE_CAPACITY: usize = 16;
 
-/// Size in bytes of the random per-control-session scope token embedded into TLS session tickets.
-const SESSION_TOKEN_LEN: usize = 16;
+/// Size in bytes of the random per-control-connection scope token embedded into TLS session tickets.
+const CONNECTION_TOKEN_LEN: usize = 16;
 
 // FTPSConfig shows how TLS security is configured for the server or a particular channel.
 #[derive(Clone)]
@@ -52,23 +52,28 @@ impl FtpsConfig {
         }
     }
 
-    /// Creates a per-FTP-session clone of this TLS configuration with isolated resumption state.
+    /// Creates a per-control-connection clone of this TLS configuration with isolated resumption
+    /// state.
     ///
     /// Both server-side session storage (Session IDs and stateful TLS 1.3 tickets) and stateless
     /// session tickets are scoped to this single control connection. As a result, a TLS data
     /// connection using this configuration can only resume a TLS session that was established on
     /// this control connection, and once the control connection closes its resumption state is
     /// dropped.
-    pub fn for_session(&self) -> Self {
+    pub fn for_control_connection(&self) -> Self {
         match self {
             FtpsConfig::On { tls_config } => {
                 let mut scoped = (**tls_config).clone();
                 if scoped.session_storage.can_cache() {
-                    scoped.session_storage = SessionCache::new(PER_SESSION_CACHE_CAPACITY);
+                    scoped.session_storage = SessionCache::new(PER_CONNECTION_CACHE_CAPACITY);
                 }
                 if scoped.ticketer.enabled() {
                     scoped.ticketer = ScopedTicketer::new(scoped.ticketer);
                 }
+                // SessionCache::take() intentionally preserves stateful TLS 1.3 tickets so a
+                // client can perform multiple data transfers on one control connection. Disabling
+                // 0-RTT early data prevents replay even if a manual ServerConfig sets it > 0.
+                scoped.max_early_data_size = 0;
                 FtpsConfig::On { tls_config: Arc::new(scoped) }
             }
             other => other.clone(),
@@ -161,14 +166,17 @@ pub fn new_config<P: AsRef<Path>>(
         .map_err(ConfigError::RustlsInit)?; // No SNI, single certificate
 
     // Support session resumption with server-side state (Session IDs / stateful TLS 1.3 tickets).
-    // Each control connection gets its own isolated SessionCache via FtpsConfig::for_session().
+    // Each control connection gets its own isolated SessionCache via FtpsConfig::for_control_connection().
     config.session_storage = if flags.contains(TlsFlags::RESUMPTION_SESS_ID) {
-        SessionCache::new(PER_SESSION_CACHE_CAPACITY)
+        SessionCache::new(PER_CONNECTION_CACHE_CAPACITY)
     } else {
         Arc::new(NoServerSessionStorage {})
     };
-    // Support session resumption with tickets. See https://tools.ietf.org/html/rfc5077.
-    // Each control connection wraps this ticketer in a ScopedTicketer via FtpsConfig::for_session().
+    // Support session resumption with tickets. See RFC 5077 (TLS 1.2:
+    // https://www.rfc-editor.org/rfc/rfc5077) and RFC 9846 (§2.2 and §4.7.1 for TLS 1.3:
+    // https://www.rfc-editor.org/rfc/rfc9846).
+    // Each control connection wraps this ticketer in a ScopedTicketer via
+    // FtpsConfig::for_control_connection().
     if flags.contains(TlsFlags::RESUMPTION_TICKETS) {
         config.ticketer = Ticketer::new().map_err(ConfigError::RustlsInit)?;
     };
@@ -260,20 +268,20 @@ impl StoresServerSessions for SessionCache {
 }
 
 /// Wraps a [`ProducesTickets`] implementation so that tickets encrypted for one FTP control
-/// session cannot be decrypted by any other control session.
+/// connection cannot be decrypted by any other control connection.
 ///
-/// A random 128-bit session token is prepended to the ticket plaintext before encrypting with the
-/// inner authenticated ticketer, and verified on decryption. Because the inner ticketer provides
-/// AEAD authentication, an attacker cannot forge or strip the token.
+/// A random 128-bit connection token is prepended to the ticket plaintext before encrypting with
+/// the inner authenticated ticketer, and verified on decryption. Because the inner ticketer
+/// provides AEAD authentication, an attacker cannot forge or strip the token.
 struct ScopedTicketer {
     inner: Arc<dyn ProducesTickets>,
-    token: [u8; SESSION_TOKEN_LEN],
+    token: [u8; CONNECTION_TOKEN_LEN],
 }
 
 impl ScopedTicketer {
     fn new(inner: Arc<dyn ProducesTickets>) -> Arc<Self> {
-        let mut token = [0u8; SESSION_TOKEN_LEN];
-        getrandom::fill(&mut token).expect("Error generating random TLS session scope token");
+        let mut token = [0u8; CONNECTION_TOKEN_LEN];
+        getrandom::fill(&mut token).expect("Error generating random TLS connection scope token");
         Arc::new(Self { inner, token })
     }
 }
@@ -297,7 +305,7 @@ impl ProducesTickets for ScopedTicketer {
     }
 
     fn encrypt(&self, plain: &[u8]) -> Option<Vec<u8>> {
-        let mut scoped = Vec::with_capacity(SESSION_TOKEN_LEN + plain.len());
+        let mut scoped = Vec::with_capacity(CONNECTION_TOKEN_LEN + plain.len());
         scoped.extend_from_slice(&self.token);
         scoped.extend_from_slice(plain);
         self.inner.encrypt(&scoped)
@@ -305,14 +313,17 @@ impl ProducesTickets for ScopedTicketer {
 
     fn decrypt(&self, cipher: &[u8]) -> Option<Vec<u8>> {
         let scoped = self.inner.decrypt(cipher)?;
-        if scoped.len() < SESSION_TOKEN_LEN {
+        if scoped.len() < CONNECTION_TOKEN_LEN {
             return None;
         }
-        let diff = scoped[..SESSION_TOKEN_LEN].iter().zip(self.token.iter()).fold(0u8, |acc, (a, b)| acc | (a ^ b));
+        let diff = scoped[..CONNECTION_TOKEN_LEN]
+            .iter()
+            .zip(self.token.iter())
+            .fold(0u8, |acc, (a, b)| acc | (a ^ b));
         if diff != 0 {
             return None;
         }
-        Some(scoped[SESSION_TOKEN_LEN..].to_vec())
+        Some(scoped[CONNECTION_TOKEN_LEN..].to_vec())
     }
 }
 
@@ -361,5 +372,22 @@ mod tests {
         assert_eq!(session_a.decrypt(&ticket_a).as_deref(), Some(plaintext.as_slice()));
         assert_eq!(session_b.decrypt(&ticket_a), None);
         assert!(format!("{session_a:?}").contains("<redacted>"));
+    }
+
+    #[test]
+    fn for_control_connection_disables_early_data() {
+        let certs = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/resources/ftps/server.pem");
+        let key = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/resources/ftps/server.key");
+        let base = new_config(certs, key, TlsFlags::V1_3 | TlsFlags::RESUMPTION_SESS_ID, FtpsClientAuth::Off, "").unwrap();
+        let mut with_early_data = (*base).clone();
+        with_early_data.max_early_data_size = 4096;
+
+        let config = FtpsConfig::On {
+            tls_config: Arc::new(with_early_data),
+        };
+        match config.for_control_connection() {
+            FtpsConfig::On { tls_config } => assert_eq!(tls_config.max_early_data_size, 0),
+            other => panic!("expected FtpsConfig::On, got {other:?}"),
+        }
     }
 }

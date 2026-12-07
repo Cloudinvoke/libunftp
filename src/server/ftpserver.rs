@@ -371,7 +371,7 @@ where
         };
         if matches!(ftps_mode, FtpsConfig::On { .. }) && self.ftps_session_reuse == FtpsSessionReuse::Required && !ftps_mode.resumption_enabled() {
             return Err(ServerError::configuration(
-                "FTPS session reuse is required, so at least one TLS session resumption mechanism must be enabled (TlsFlags::RESUMPTION_SESS_ID or TlsFlags::RESUMPTION_TICKETS, or a session_storage/ticketer on a manual rustls::ServerConfig), or disable reuse enforcement with ftps_session_reuse(false)",
+                "FTPS session reuse is set to `Required`, so at least one TLS session resumption mechanism must be enabled (TlsFlags::RESUMPTION_SESS_ID or TlsFlags::RESUMPTION_TICKETS, or a session_storage/ticketer on a manual rustls::ServerConfig), or disable reuse enforcement with ftps_session_reuse(false)",
             ));
         }
         let binder = self.binder.map(|b| Arc::new(tokio::sync::Mutex::new(b)));
@@ -430,11 +430,13 @@ where
     /// Enables FTPS by configuring a raw `rustls::ServerConfig`. Needs the `experimental` feature
     /// to be switched on.
     ///
-    /// Note that to isolate TLS session resumption per FTP control connection, `libunftp` clones
-    /// the provided `ServerConfig` for each control connection, replaces any cache-capable
-    /// `session_storage` (`can_cache() == true`) with an isolated per-session in-memory cache
-    /// (so a custom `StoresServerSessions` implementation will not be used), and wraps any enabled
-    /// `ticketer` with a per-session scope token.
+    /// For each control connection, `libunftp` always clones the provided `ServerConfig` to isolate
+    /// TLS resumption state per control connection (regardless of the
+    /// [`ftps_session_reuse`](Self::ftps_session_reuse) policy): any cache-capable
+    /// `session_storage` (`can_cache() == true`) is replaced with an isolated per-connection
+    /// in-memory cache (so a custom `StoresServerSessions` implementation will not be used), any
+    /// enabled `ticketer` is wrapped with a per-connection scope token, and `max_early_data_size`
+    /// is forced to `0`.
     ///
     /// # Example
     ///
@@ -500,13 +502,15 @@ where
     /// cache-capable `session_storage` or enabled `ticketer` on a manual `rustls::ServerConfig`)
     /// must be enabled; otherwise [`build`](Self::build) returns a configuration error.
     ///
-    /// To prevent cross-session resumption, each control connection gets isolated resumption state:
-    /// cache-capable `session_storage` is replaced with a per-connection in-memory cache (any
-    /// custom `StoresServerSessions` supplied via `ftps_manual` will not be used) and any enabled
-    /// `ticketer` is wrapped with a per-session scope token. Note that `rustls`'s default ticketer
-    /// rotates keys periodically (~12-24 hours), so very long-lived control connections using only
-    /// `RESUMPTION_TICKETS` (without `RESUMPTION_SESS_ID`) may see ticket resumption fail after
-    /// key rotation.
+    /// To prevent cross-connection resumption, each control connection always gets isolated
+    /// resumption state: cache-capable `session_storage` is replaced with a per-connection
+    /// in-memory cache (any custom `StoresServerSessions` supplied via `ftps_manual` will not be
+    /// used), any enabled `ticketer` is wrapped with a per-connection scope token, and
+    /// `max_early_data_size` is forced to `0`. Note that if [`TlsFlags::RESUMPTION_TICKETS`] is
+    /// enabled, `rustls` prefers tickets over `session_storage` for clients that support them and
+    /// rotates ticket keys every 6 hours, so tickets expire after roughly 6–12 hours on very
+    /// long-lived control connections. [`TlsFlags::default`] therefore enables
+    /// [`TlsFlags::RESUMPTION_SESS_ID`] without [`TlsFlags::RESUMPTION_TICKETS`].
     ///
     /// # Example
     ///

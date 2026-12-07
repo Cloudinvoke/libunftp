@@ -131,9 +131,12 @@ bitflags! {
         const V1_2               = 0b00000001;
         /// Enables TLS version 1.3
         const V1_3               = 0b00000010;
-        /// Enables TLS session resumption via means of sever side session IDs.
+        /// Enables TLS session resumption via server-side session storage (TLS 1.2 session IDs
+        /// and TLS 1.3 stateful tickets).
         const RESUMPTION_SESS_ID = 0b00001000;
-        /// Enables TLS session resumption via means tickets ([rfc5077](https://tools.ietf.org/html/rfc5077))
+        /// Enables TLS session resumption via stateless session tickets
+        /// ([RFC 5077](https://www.rfc-editor.org/rfc/rfc5077) for TLS 1.2,
+        /// [RFC 9846](https://www.rfc-editor.org/rfc/rfc9846) §2.2 and §4.7.1 for TLS 1.3).
         const RESUMPTION_TICKETS = 0b00010000;
         /// Enables the latest safe TLS versions i.e. 1.2 and 1.3
         const LATEST_VERSIONS = Self::V1_2.bits() | Self::V1_3.bits();
@@ -144,7 +147,10 @@ impl Default for TlsFlags {
     fn default() -> TlsFlags {
         // Switch TLS 1.3 off by default since we still see a PUT bug with lftp when switching
         // session resumption on along with TLS 1.3.
-        TlsFlags::V1_2 | TlsFlags::RESUMPTION_SESS_ID | TlsFlags::RESUMPTION_TICKETS
+        // Use per-control-connection server-side storage rather than stateless tickets by default:
+        // it supports both TLS 1.2 session IDs and TLS 1.3 stateful tickets without expiring after
+        // rustls's 6-12h ticket key rotation on long-lived control connections.
+        TlsFlags::V1_2 | TlsFlags::RESUMPTION_SESS_ID
     }
 }
 
