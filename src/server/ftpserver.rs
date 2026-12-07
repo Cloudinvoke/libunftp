@@ -83,7 +83,7 @@ where
     active_passive_mode: ActivePassiveMode,
     connection_helper: Option<OsString>,
     connection_helper_args: Vec<OsString>,
-    binder: Arc<std::sync::Mutex<Option<Box<dyn crate::options::Binder>>>>,
+    binder: Option<options::SharedBinder>,
 }
 
 /// Used to create [`Server`]s.
@@ -364,7 +364,7 @@ where
             },
             FtpsConfig::On { tls_config } => FtpsConfig::On { tls_config },
         };
-        let binder = Arc::new(std::sync::Mutex::new(self.binder));
+        let binder = self.binder.map(|b| Arc::new(tokio::sync::Mutex::new(b)));
         let failed_logins = self.failed_logins_policy.as_ref().map(|policy| FailedLoginsCache::new(policy.clone()));
         Ok(Server {
             storage: self.storage,
@@ -1059,7 +1059,12 @@ where
     /// new connections yourself, instead of using libunftp to do it.
     /// A server can service multiple connections concurrently. Each call completes when its
     /// connection closes; spawn a task per connection to keep accepting new ones.
-    /// Connections serviced by the same server share its failed-login policy state.
+    /// Connections serviced by the same server share its failed-login policy state and any
+    /// configured [`Binder`](crate::options::Binder).
+    ///
+    /// Listener-only builder options (`pooled_listener_mode`, `proxy_protocol_mode`,
+    /// `connection_helper`, and `shutdown_indicator`) apply only to [`listen`](Server::listen)
+    /// and are ignored by this method.
     ///
     /// # Example
     ///

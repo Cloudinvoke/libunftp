@@ -5,6 +5,7 @@ use super::{chancomms::ControlChanMsg, tls::FtpsConfig};
 use crate::metrics;
 use crate::server::chancomms::DataChanCmd;
 use crate::server::failed_logins::FailedLoginsCache;
+use crate::server::ftpserver::options::SharedBinder;
 use crate::server::switchboard::SocketAddrPair;
 use crate::server::switchboard::SwitchboardKey;
 use std::{
@@ -113,7 +114,7 @@ where
     // The failed logins cache can monitor successive failed logins and apply a policy to deter brute force attacks.
     pub failed_logins: Option<Arc<FailedLoginsCache>>,
     // An optional functor that can bind a socket
-    pub binder: Option<Box<dyn crate::options::Binder>>,
+    pub binder: Option<SharedBinder>,
 }
 
 impl<Storage, User> Session<Storage, User>
@@ -164,7 +165,7 @@ where
         self
     }
 
-    pub fn binder(mut self, binder: Box<dyn crate::options::Binder>) -> Self {
+    pub fn binder(mut self, binder: SharedBinder) -> Self {
         self.binder = Some(binder);
         self
     }
