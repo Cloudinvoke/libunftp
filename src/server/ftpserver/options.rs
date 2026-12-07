@@ -26,13 +26,26 @@ pub(crate) const DEFAULT_PASSIVE_PORTS: RangeInclusive<u16> = 49152..=65535;
 pub(crate) const DEFAULT_FTPS_REQUIRE: FtpsRequired = FtpsRequired::None;
 pub(crate) const DEFAULT_FTPS_TRUST_STORE: &str = "./trusted.pem";
 
-/// A helper trait to customize how the server binds to ports
+/// A helper trait to customize how the server binds passive-mode data sockets.
+///
+/// When configured via [`ServerBuilder::binder`](crate::ServerBuilder::binder), libunftp calls
+/// [`Binder::bind`] instead of binding a [`TcpSocket`] directly when handling `PASV` and `EPSV`
+/// commands in legacy listener mode.
+///
+/// This was introduced for sandboxed environments such as FreeBSD Capsicum capability mode, where
+/// direct `bind(2)` syscalls are forbidden and sockets must be bound through a privileged helper
+/// (for example Casper's `cap_net` service). It can also be used to apply custom socket options or
+/// port-allocation strategies.
 #[async_trait]
 pub trait Binder: Debug + Send {
     /// Create a [`tokio::net::TcpSocket`] and bind it to the given address, with a port in the
     /// given range.
     async fn bind(&mut self, local_addr: IpAddr, passive_ports: RangeInclusive<u16>) -> io::Result<TcpSocket>;
 }
+
+// Shared handle to a server's optional Binder, allowing every session to invoke `Binder::bind`
+// (`&mut self`) safely across concurrent connections without taking ownership from the server.
+pub(crate) type SharedBinder = Arc<tokio::sync::Mutex<Box<dyn Binder>>>;
 
 /// The option to [ServerBuilder::passive_host](crate::ServerBuilder::passive_host). It allows the user to specify how the IP address
 /// communicated in the _PASV_ response is determined.

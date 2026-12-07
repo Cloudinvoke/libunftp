@@ -89,9 +89,10 @@ where
     S::Metadata: Metadata,
     T: LegacyReplyProducer<S, U>,
 {
-    let listener = match args.session.lock().await.binder {
-        Some(ref mut binder) => binder.bind(args.local_addr.ip(), args.passive_ports.clone()).await,
-        _ => try_port_range(args.local_addr, args.passive_ports.clone()),
+    let binder = args.session.lock().await.binder.clone();
+    let listener = match binder {
+        Some(binder) => binder.lock().await.bind(args.local_addr.ip(), args.passive_ports.clone()).await,
+        None => try_port_range(args.local_addr, args.passive_ports.clone()),
     };
     let listener = match listener {
         Err(_) => return Ok(Reply::new(ReplyCode::CantOpenDataConnection, "No data connection established")),

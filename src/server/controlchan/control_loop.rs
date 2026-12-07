@@ -23,7 +23,7 @@ use crate::{
             notify::EventDispatcherMiddleware,
         },
         failed_logins::FailedLoginsCache,
-        ftpserver::options::{FtpsRequired, PassiveHost, SiteCommandHandler, SiteMd5},
+        ftpserver::options::{FtpsRequired, PassiveHost, SharedBinder, SiteCommandHandler, SiteMd5},
         session::SharedSession,
         shutdown,
         tls::FtpsConfig,
@@ -108,7 +108,7 @@ where
     pub data_listener: Arc<dyn DataListener>,
     pub presence_listener: Arc<dyn PresenceListener>,
     pub active_passive_mode: ActivePassiveMode,
-    pub binder: Arc<std::sync::Mutex<Option<Box<dyn crate::options::Binder>>>>,
+    pub binder: Option<SharedBinder>,
 }
 
 /// Does TCP processing when an FTP client connects
@@ -157,7 +157,7 @@ where
         .control_msg_tx(control_msg_tx.clone())
         .control_connection(control_connection)
         .failed_logins(failed_logins);
-    if let Some(b) = binder.lock().unwrap().take() {
+    if let Some(b) = binder {
         session = session.binder(b);
     }
 
