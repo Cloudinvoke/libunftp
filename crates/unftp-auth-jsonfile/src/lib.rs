@@ -333,7 +333,8 @@ impl JsonFileAuthenticator {
 
     fn ip_ok(creds: &unftp_core::auth::Credentials, actual_creds: &UserCreds) -> bool {
         match &actual_creds.allowed_ip_ranges {
-            Some(allowed) => match creds.source_ip {
+            // On a dual-stack listener, IPv4 clients arrive as IPv4-mapped IPv6 addresses.
+            Some(allowed) => match creds.source_ip.to_canonical() {
                 std::net::IpAddr::V4(ref ip) => allowed.contains(ip),
                 _ => false,
             },
@@ -558,6 +559,30 @@ mod test {
         }
     }
 
+    #[tokio::test]
+    async fn test_allowed_ip_ranges_match_ipv4_mapped_addresses() {
+        use super::*;
+
+        // A dual-stack ([::]) listener gives IPv4 clients an IPv4-mapped IPv6 address.
+        let json = r#"[{"username": "dan", "password": "", "allowed_ip_ranges": ["127.0.0.1/8"]}]"#;
+        let json_authenticator = JsonFileAuthenticator::from_json(json).unwrap();
+        let from = |source_ip: &str| unftp_core::auth::Credentials {
+            certificate_chain: None,
+            password: Some("".into()),
+            source_ip: source_ip.parse().unwrap(),
+            command_channel_security: ChannelEncryptionState::Plaintext,
+        };
+
+        assert_eq!(json_authenticator.authenticate("dan", &from("::ffff:127.0.0.1")).await.unwrap().username, "dan");
+        assert!(matches!(
+            json_authenticator.authenticate("dan", &from("::ffff:128.0.0.1")).await,
+            Err(AuthenticationError::IpDisallowed)
+        ));
+        assert!(matches!(
+            json_authenticator.authenticate("dan", &from("::1")).await,
+            Err(AuthenticationError::IpDisallowed)
+        ));
+    }
     #[tokio::test]
     async fn test_json_cert_sufficient() {
         use super::*;
