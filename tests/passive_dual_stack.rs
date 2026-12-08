@@ -1,5 +1,14 @@
 #![allow(missing_docs)]
 
+//! Tests passive FTP data transfers for an IPv4 client connected to a dual-stack listener.
+//!
+//! The server accepts the IPv4 control connection on an IPv6 socket bound to `[::]`,
+//! so the control socket represents the IPv4 endpoints as IPv4-mapped IPv6 addresses.
+//! In both legacy and pooled modes, `PASV` must advertise a plain IPv4 address the
+//! client can connect to for an `NLST` listing. The custom binder test also checks
+//! that the legacy server passes a plain IPv4 address to the binder.
+//! These tests skip hosts where an IPv6 wildcard listener cannot accept IPv4 connections.
+
 use libunftp::ServerBuilder;
 use libunftp::options::{ActivePassiveMode, Binder};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -11,9 +20,6 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
 use unftp_sbe_fs::Filesystem;
 
-const LEGACY_PORT: u16 = 2182;
-const POOLED_PORT: u16 = 2183;
-const BINDER_PORT: u16 = 2184;
 const POOLED_PASSIVE_PORTS: std::ops::RangeInclusive<u16> = 2190..=2199;
 
 #[derive(Debug)]
@@ -98,11 +104,13 @@ async fn complete_nlst(stream: &mut BufReader<TcpStream>, pasv_reply: &str) {
     assert!(r.starts_with("226"), "unexpected NLST completion reply: {r:?}");
 }
 
-/// Starts a dual-stack server on `port` and connects to it over IPv4, logging in as anonymous.
-async fn connect_ipv4_client(port: u16, pooled: bool, binder: Option<RecordingBinder>) -> (TempDir, BufReader<TcpStream>) {
+/// Starts a dual-stack server and connects to it over IPv4, logging in as anonymous.
+async fn connect_ipv4_client(pooled: bool, binder: Option<RecordingBinder>) -> (TempDir, BufReader<TcpStream>) {
     let root = TempDir::new();
     let root_path = root.0.clone();
 
+    let listener = TcpListener::bind("[::]:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
     tokio::spawn(async move {
         let mut builder = ServerBuilder::new(Box::new(move || Filesystem::new(root_path.clone()).unwrap()))
             .greeting("Welcome test")
@@ -113,18 +121,10 @@ async fn connect_ipv4_client(port: u16, pooled: bool, binder: Option<RecordingBi
         if pooled {
             builder = builder.passive_ports(POOLED_PASSIVE_PORTS).pooled_listener_mode();
         }
-        builder.build().unwrap().listen(format!("[::]:{port}")).await.unwrap();
+        builder.build().unwrap().listen_with_listener(listener).await.unwrap();
     });
-    let mut stream = None;
-    for _ in 0..50 {
-        // Over IPv4: the server sees the client as ::ffff:127.0.0.1
-        if let Ok(s) = TcpStream::connect(("127.0.0.1", port)).await {
-            stream = Some(s);
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    let mut stream = BufReader::new(stream.expect("server did not start"));
+    // Connect over IPv4 so the server sees an IPv4-mapped IPv6 address.
+    let mut stream = BufReader::new(TcpStream::connect(("127.0.0.1", port)).await.unwrap());
     assert_eq!(reply(&mut stream).await, "220 Welcome test\r\n");
 
     let r = command(&mut stream, "USER anonymous").await;
@@ -141,7 +141,7 @@ async fn legacy_passive_mode_works_for_an_ipv4_client_of_a_dual_stack_listener()
         return;
     }
 
-    let (_root, mut stream) = connect_ipv4_client(LEGACY_PORT, false, None).await;
+    let (_root, mut stream) = connect_ipv4_client(false, None).await;
 
     let r = command(&mut stream, "PASV").await;
     assert!(r.starts_with("227 Entering Passive Mode (127,0,0,1,"), "unexpected PASV reply: {r:?}");
@@ -154,7 +154,7 @@ async fn pooled_passive_mode_works_for_an_ipv4_client_of_a_dual_stack_listener()
         return;
     }
 
-    let (_root, mut stream) = connect_ipv4_client(POOLED_PORT, true, None).await;
+    let (_root, mut stream) = connect_ipv4_client(true, None).await;
 
     let r = command(&mut stream, "PASV").await;
     assert!(r.starts_with("227 Entering Passive Mode (127,0,0,1,"), "unexpected PASV reply: {r:?}");
@@ -168,7 +168,7 @@ async fn legacy_passive_binder_receives_canonical_ipv4_for_a_dual_stack_client()
     }
 
     let observed_addr = Arc::new(Mutex::new(None));
-    let (_root, mut stream) = connect_ipv4_client(BINDER_PORT, false, Some(RecordingBinder(Arc::clone(&observed_addr)))).await;
+    let (_root, mut stream) = connect_ipv4_client(false, Some(RecordingBinder(Arc::clone(&observed_addr)))).await;
 
     let r = command(&mut stream, "PASV").await;
     assert!(r.starts_with("227 Entering Passive Mode (127,0,0,1,"), "unexpected PASV reply: {r:?}");

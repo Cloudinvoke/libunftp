@@ -1,5 +1,13 @@
 #![allow(missing_docs)]
 
+//! Tests active FTP data transfers for an IPv4 client connected to a dual-stack listener.
+//!
+//! The client connects to `127.0.0.1`, but the server accepts it on an IPv6 socket
+//! bound to `[::]` and sees its address as `::ffff:127.0.0.1`. The client sends
+//! `PORT` with its plain IPv4 address. The test checks that the server recognizes
+//! both forms as the same peer, connects back to the client, and sends an `NLST` listing.
+//! The test skips hosts where an IPv6 wildcard listener cannot accept IPv4 connections.
+
 use libunftp::ServerBuilder;
 use libunftp::options::ActivePassiveMode;
 use std::path::PathBuf;
@@ -7,8 +15,6 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use unftp_sbe_fs::Filesystem;
-
-const PORT: u16 = 2181;
 
 struct TempDir(PathBuf);
 
@@ -65,26 +71,20 @@ async fn active_mode_works_for_an_ipv4_client_of_a_dual_stack_listener() {
     std::fs::write(root.0.join("marker.txt"), b"ok").unwrap();
     let root_path = root.0.clone();
 
+    let listener = TcpListener::bind("[::]:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
     tokio::spawn(async move {
         ServerBuilder::new(Box::new(move || Filesystem::new(root_path.clone()).unwrap()))
             .greeting("Welcome test")
             .active_passive_mode(ActivePassiveMode::ActiveAndPassive)
             .build()
             .unwrap()
-            .listen(format!("[::]:{PORT}"))
+            .listen_with_listener(listener)
             .await
             .unwrap();
     });
-    let mut stream = None;
-    for _ in 0..50 {
-        // Over IPv4: the server sees the client as ::ffff:127.0.0.1
-        if let Ok(s) = TcpStream::connect(("127.0.0.1", PORT)).await {
-            stream = Some(s);
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    let mut stream = BufReader::new(stream.expect("server did not start"));
+    // Connect over IPv4 so the server sees an IPv4-mapped IPv6 address.
+    let mut stream = BufReader::new(TcpStream::connect(("127.0.0.1", port)).await.unwrap());
     assert_eq!(reply(&mut stream).await, "220 Welcome test\r\n");
 
     let r = command(&mut stream, "USER anonymous").await;

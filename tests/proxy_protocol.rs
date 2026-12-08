@@ -18,7 +18,6 @@ use tokio::sync::Mutex;
 use unftp_core::auth::{AuthenticationError, Authenticator, Credentials, Principal};
 use unftp_sbe_fs::Filesystem;
 
-const ADDR: &str = "127.0.0.1:2172";
 const EXTERNAL_CONTROL_PORT: u16 = 2121;
 const CLIENT_IP: &str = "203.0.113.7";
 
@@ -40,32 +39,24 @@ impl Authenticator for RecordingAuthenticator {
     }
 }
 
-async fn run_in_proxy_protocol_mode() {
-    let root = std::env::temp_dir();
+async fn run_in_proxy_protocol_mode(listener: TcpListener, root: std::path::PathBuf) {
     let server = ServerBuilder::new(Box::new(move || Filesystem::new(root.clone()).unwrap()))
         .authenticator(Arc::new(RecordingAuthenticator))
         .greeting("Welcome test")
         .proxy_protocol_mode(EXTERNAL_CONTROL_PORT)
         .build()
         .unwrap();
-    server.listen(ADDR).await.unwrap();
-}
-
-async fn connect() -> TcpStream {
-    for _ in 0..10 {
-        if let Ok(stream) = TcpStream::connect(ADDR).await {
-            return stream;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-    }
-    panic!("could not connect to {ADDR}");
+    server.listen_with_listener(listener).await.unwrap();
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn test_proxy_header_client_ip_reaches_auth_and_stat() {
-    tokio::spawn(run_in_proxy_protocol_mode());
+    let root = common::TempRoot::new();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(run_in_proxy_protocol_mode(listener, root.0.clone()));
 
-    let mut stream = connect().await;
+    let mut stream = TcpStream::connect(addr).await.unwrap();
     let header = format!("PROXY TCP4 {CLIENT_IP} 127.0.0.1 51234 {EXTERNAL_CONTROL_PORT}\r\n");
     stream.write_all(header.as_bytes()).await.unwrap();
 
@@ -134,11 +125,11 @@ fn parse_pasv_port(reply: &str) -> u16 {
 async fn test_proxy_mode_active_and_passive_transfers_use_proxy_header_client_ip() {
     // Pick a server listen address whose socket peer IP differs from the IPv4 client address
     // advertised in the PROXY header so the test exercises proxy-IP != client-IP.
-    let (server_addr, client_ip, foreign_ip, proxy_eprt) = if TcpListener::bind("[::1]:0").await.is_ok() {
-        ("[::1]:2173", Ipv4Addr::new(127, 0, 0, 1), Ipv4Addr::new(127, 0, 0, 2), "EPRT |2|::1|51201|")
+    let (listener, client_ip, foreign_ip, proxy_eprt) = if let Ok(listener) = TcpListener::bind("[::1]:0").await {
+        (listener, Ipv4Addr::new(127, 0, 0, 1), Ipv4Addr::new(127, 0, 0, 2), "EPRT |2|::1|51201|")
     } else if TcpListener::bind("127.0.0.2:0").await.is_ok() {
         (
-            "127.0.0.1:2173",
+            TcpListener::bind("127.0.0.1:0").await.unwrap(),
             Ipv4Addr::new(127, 0, 0, 2),
             Ipv4Addr::new(127, 0, 0, 1),
             "EPRT |1|127.0.0.1|51201|",
@@ -151,6 +142,7 @@ async fn test_proxy_mode_active_and_passive_transfers_use_proxy_header_client_ip
     std::fs::write(root.0.join("marker.txt"), b"ok").unwrap();
     let root_path = root.0.clone();
 
+    let server_addr = listener.local_addr().unwrap();
     let server_task = tokio::spawn(async move {
         let server = ServerBuilder::new(Box::new(move || Filesystem::new(root_path.clone()).unwrap()))
             .greeting("Welcome test")
@@ -159,18 +151,10 @@ async fn test_proxy_mode_active_and_passive_transfers_use_proxy_header_client_ip
             .proxy_protocol_mode(EXTERNAL_CONTROL_PORT)
             .build()
             .unwrap();
-        server.listen(server_addr).await.unwrap();
+        server.listen_with_listener(listener).await.unwrap();
     });
 
-    let mut raw_stream = None;
-    for _ in 0..50 {
-        if let Ok(s) = TcpStream::connect(server_addr).await {
-            raw_stream = Some(s);
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    let mut raw_stream = raw_stream.expect("proxy-mode server did not start");
+    let mut raw_stream = TcpStream::connect(server_addr).await.unwrap();
     let header = format!("PROXY TCP4 {client_ip} 127.0.0.1 51234 {EXTERNAL_CONTROL_PORT}\r\n");
     raw_stream.write_all(header.as_bytes()).await.unwrap();
 
