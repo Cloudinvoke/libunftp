@@ -42,13 +42,13 @@ all = "deny"
 async-trait = "0.1.92"
 base64 = "0.23.1"
 bytes = "1.12.2"
-chrono = { version = "0.4.45", default-features = false }
 derive_more = { version = "2.1.1", features = ["display"] }
 futures = { version = "0.3.34", default-features = false, features = ["std"] }
 http-body-util = "0.1.5"
 hyper = { version = "1.13.1", features = ["client", "http1"] }
 hyper-rustls = "0.27.10"
 hyper-util = "0.1.21"
+time = { version = "0.3.55", default-features = false }
 lazy_static = "1.5.1"
 libunftp = { version = "0.26.0", path = "." }
 unftp-core = { version = "0.1.1", path = "crates/unftp-core" }
@@ -78,10 +78,10 @@ all = ["aws_lc_rs", "prometheus", "proxy_protocol"]
 async-trait.workspace = true
 bitflags = "2.13.2"
 bytes.workspace = true
-chrono = { workspace = true, features = ["clock", "std"] }
 derive_more.workspace = true
 futures-util = { version = "0.3.34", default-features = false, features = ["alloc", "sink"] }
 getrandom.workspace = true
+time = { workspace = true, features = ["formatting", "macros"] }
 lazy_static.workspace = true
 unftp-core.workspace = true
 nix = { version = "0.32.0", default-features = false, features = ["fs"] }

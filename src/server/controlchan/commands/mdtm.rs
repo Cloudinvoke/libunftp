@@ -11,11 +11,11 @@ use crate::{
     storage::{Metadata, StorageBackend},
 };
 use async_trait::async_trait;
-use chrono::{DateTime, offset::Utc};
 use std::{path::PathBuf, sync::Arc};
+use time::{UtcDateTime, format_description::FormatItem, macros::format_description};
 use tokio::sync::mpsc::Sender;
 
-const RFC3659_TIME: &str = "%Y%m%d%H%M%S";
+const RFC3659_TIME: &[FormatItem<'_>] = format_description!("[year][month][day][hour][minute][second]");
 
 #[derive(Debug)]
 pub struct Mdtm {
@@ -65,12 +65,14 @@ where
                     };
 
                     if let Some(mtime) = modification_time {
+                        let mtime = UtcDateTime::from(mtime);
+                        let Ok(mtime) = mtime.format(RFC3659_TIME) else {
+                            slog::warn!(logger, "MDTM: could not format modification time for path {:?}", path);
+                            return;
+                        };
                         slog::info!(logger, "MDTM: Successfully fetched modification time for path {:?}", path);
                         if let Err(err) = tx_success
-                            .send(ControlChanMsg::CommandChannelReply(Reply::new(
-                                ReplyCode::FileStatus,
-                                DateTime::<Utc>::from(mtime).format(RFC3659_TIME).to_string(),
-                            )))
+                            .send(ControlChanMsg::CommandChannelReply(Reply::new(ReplyCode::FileStatus, mtime)))
                             .await
                         {
                             slog::warn!(logger, "MDTM: Could not send internal message to notify of MDTM success: {}", err);

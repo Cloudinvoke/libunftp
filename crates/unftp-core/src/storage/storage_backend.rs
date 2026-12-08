@@ -3,10 +3,6 @@
 use super::error::{Error, ErrorKind};
 use crate::auth::UserDetail;
 use async_trait::async_trait;
-use chrono::{
-    Datelike,
-    prelude::{DateTime, Utc},
-};
 use md5::{Digest, Md5};
 use std::{
     fmt::{self, Debug, Formatter, Write},
@@ -15,6 +11,7 @@ use std::{
     result,
     time::SystemTime,
 };
+use time::{UtcDateTime, macros::format_description};
 use tokio::io::AsyncReadExt;
 
 /// Indicates that the backend supports FTP `REST` offsets for both `RETR` downloads and `STOR`
@@ -130,16 +127,17 @@ where
         let modified: String = self
             .metadata
             .modified()
-            .map(|modified| {
-                let modified = DateTime::<Utc>::from(modified);
-                let now = Utc::now();
-                if modified.year() == now.year() {
-                    modified.format("%b %d %H:%M").to_string()
+            .ok()
+            .and_then(|system_time| {
+                let modified = UtcDateTime::from(system_time);
+                let format = if modified.year() == UtcDateTime::now().year() {
+                    format_description!("[month repr:short] [day] [hour]:[minute]")
                 } else {
-                    modified.format("%b %d %Y").to_string()
-                }
+                    format_description!("[month repr:short] [day] [year]")
+                };
+                modified.format(format).ok()
             })
-            .unwrap_or_else(|_| "--- -- --:--".to_string());
+            .unwrap_or_else(|| "--- -- --:--".to_string());
         let basename = self.path.as_ref().components().next_back();
         let path = match basename {
             Some(v) => v.as_os_str().to_string_lossy(),

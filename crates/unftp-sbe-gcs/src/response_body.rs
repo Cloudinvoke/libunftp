@@ -1,11 +1,11 @@
 use super::ObjectMetadata;
 use base64::Engine;
-use chrono::prelude::*;
 use serde::{Deserialize, de};
 use std::fmt::{Display, Write};
 use std::path::PathBuf;
 use std::str::FromStr;
 use std::time::SystemTime;
+use time::OffsetDateTime;
 use unftp_core::storage::{Error, ErrorKind, Fileinfo};
 
 #[derive(Deserialize, Debug)]
@@ -19,7 +19,8 @@ pub(crate) struct ResponseBody {
 #[derive(Deserialize, Debug)]
 pub(crate) struct Item {
     name: String,
-    updated: DateTime<Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    updated: OffsetDateTime,
 
     // GCS API defines `size` as json string, doh
     #[serde(default, deserialize_with = "item_size_deserializer")]
@@ -116,7 +117,7 @@ impl Item {
     pub(crate) fn to_metadata(&self) -> Result<ObjectMetadata, Error> {
         Ok(ObjectMetadata {
             size: self.size,
-            last_updated: self.updated.into(),
+            last_updated: SystemTime::from(self.updated),
             is_file: !self.name.ends_with('/'),
         })
     }
@@ -147,7 +148,7 @@ mod test {
     #[test]
     fn to_metadata() {
         let sys_time = SystemTime::now();
-        let date_time = DateTime::from(sys_time);
+        let date_time = OffsetDateTime::from(sys_time);
 
         let item: Item = Item {
             name: "".into(),

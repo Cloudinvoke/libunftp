@@ -8,6 +8,7 @@ use std::fmt::Debug;
 use std::path::PathBuf;
 use std::str;
 use std::sync::Arc;
+use std::time::SystemTime;
 use tokio::net::TcpListener;
 use unftp_core::auth::DefaultUser;
 use unftp_sbe_fs::Filesystem;
@@ -431,7 +432,8 @@ mod mdtm {
 
         ftp_stream.login("hoi", "jij").await.unwrap();
         let r = ftp_stream.mdtm("test.txt").await.unwrap().unwrap();
-        assert_eq!(r.to_rfc2822(), chrono::DateTime::<chrono::Utc>::from(modified).to_rfc2822());
+        let expected = i64::try_from(modified.duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs()).unwrap();
+        assert_eq!(r.timestamp(), expected);
     }
 
     /// Get the modification time of a symlink
@@ -460,7 +462,8 @@ mod mdtm {
 
         ftp_stream.login("hoi", "jij").await.unwrap();
         let r = ftp_stream.mdtm("link").await.unwrap().unwrap();
-        assert_eq!(r.to_rfc2822(), chrono::DateTime::<chrono::Utc>::from(modified).to_rfc2822());
+        let expected = i64::try_from(modified.duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs()).unwrap();
+        assert_eq!(r.timestamp(), expected);
     }
 }
 
