@@ -2,6 +2,9 @@
 
 //! FTPS control channel upgrade via `AUTH TLS` (RFC 4217, section 4) and TLS session reuse.
 
+#[allow(dead_code)]
+mod common;
+
 use libunftp::ServerBuilder;
 use libunftp::options::{ActivePassiveMode, FtpsSessionReuse, TlsFlags};
 use rustls::client::Resumption;
@@ -1281,32 +1284,30 @@ async fn auth_tls_rejects_plaintext_without_stalling() {
 async fn unauthenticated_data_commands_return_530_before_data_tls_check() {
     use libunftp::options::FtpsRequired;
 
-    for (requirement, addr) in [(FtpsRequired::All, "127.0.0.1:2179"), (FtpsRequired::Accounts, "127.0.0.1:2180")] {
+    for requirement in [FtpsRequired::All, FtpsRequired::Accounts] {
         let root = TempRoot::new("data_tls_unauth");
         let path = root.0.clone();
         let server = ServerBuilder::new(Box::new(move || Filesystem::new(path.clone()).unwrap()))
+            .authenticator(Arc::new(common::TestAuthenticator))
             .ftps(CERTS, KEY)
             .ftps_required(FtpsRequired::None, requirement)
             .active_passive_mode(ActivePassiveMode::ActiveAndPassive)
             .build()
             .unwrap();
-        tokio::spawn(server.listen(addr));
-        for _ in 0..50 {
-            if tokio::net::TcpStream::connect(addr).await.is_ok() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
+        // Keep the OS-assigned port reserved until the client connects.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let server_task = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            server.service(stream).await.unwrap();
+        });
         tokio::task::spawn_blocking(move || {
-            // Before any login, and (for Accounts) after USER with a non-anonymous name.
-            let mut client = FtpsControlClient::connect_tls_only(addr, client_config());
-            let mut logins = vec![None];
-            if requirement == FtpsRequired::Accounts {
-                logins.push(Some("account"));
-            }
-            for username in logins {
-                if let Some(username) = username {
-                    assert!(client.cmd(&format!("USER {username}")).starts_with("331"));
+            let mut client = FtpsControlClient::connect_tls_only(&addr, client_config());
+            for phase in ["before USER", "after USER", "after failed PASS"] {
+                match phase {
+                    "after USER" => assert!(client.cmd("USER test").starts_with("331")),
+                    "after failed PASS" => assert!(client.cmd("PASS wrong-password").starts_with("530")),
+                    _ => {}
                 }
                 for command in [
                     "PASV",
@@ -1322,11 +1323,12 @@ async fn unauthenticated_data_commands_return_530_before_data_tls_check() {
                     "MLSD",
                 ] {
                     let reply = client.cmd(command);
-                    assert!(reply.starts_with("530"), "{requirement:?} {command} before login: {reply:?}");
+                    assert!(reply.starts_with("530"), "{requirement:?} {command} {phase}: {reply:?}");
                 }
             }
         })
         .await
         .unwrap();
+        server_task.await.unwrap();
     }
 }
