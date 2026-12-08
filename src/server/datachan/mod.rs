@@ -1,43 +1,33 @@
-//! Contains code pertaining to the FTP *data* channel
+//! Contains code pertaining to the FTP *data* channel.
+//!
+//! Data-channel transport/TLS setup lives in [`transport`], and transfer logging/metrics helpers
+//! live in [`stats`]. This module owns peer-IP verification, session handoff
+//! ([`spawn_processing`]), and execution of data-transfer commands (`RETR`, `STOR`, `APPE`,
+//! `LIST`, `NLST`, `MLSD`).
 
+mod stats;
+mod transport;
+
+use self::{
+    stats::{HumanBytes, HumanDuration, TransferSpeed, categorize_and_register_error},
+    transport::{DataTlsPolicy, reader, report_tls_error, shutdown_writer, writer},
+};
 use super::{
-    chancomms::{ControlChanMsg, DataChanMsg},
-    controlchan::{Reply, ReplyCode},
+    chancomms::{ControlChanMsg, DataChanCmd, DataChanMsg},
+    session::SharedSession,
     tls::FtpsConfig,
 };
-use crate::options::FtpsSessionReuse;
-use crate::server::session::SharedSession;
 use crate::{
     auth::UserDetail,
+    metrics,
     storage::{Error, ErrorKind, Metadata, StorageBackend},
 };
-
-use crate::server::chancomms::DataChanCmd;
-use rustls::HandshakeKind;
-use std::{net::IpAddr, path::PathBuf, sync::Arc};
-use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf};
-use tokio::net::TcpStream;
-use tokio::sync::mpsc::{Receiver, Sender};
-use tokio_rustls::TlsAcceptor;
-
-use crate::metrics;
-
-const DATA_TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
-
-#[derive(Debug)]
-struct DataTlsPolicy {
-    ftps_mode: FtpsConfig,
-    session_reuse: FtpsSessionReuse,
-    cmd_tls_established: bool,
-    control_cert_chain: Option<Vec<unftp_core::auth::ClientCert>>,
-}
-
-#[derive(Debug)]
-enum DataTlsError {
-    SessionReuseRequired,
-    ClientCertMismatch,
-    HandshakeFailed(std::io::Error),
-}
+use std::{net::IpAddr, path::PathBuf, sync::Arc, time::Instant};
+use tokio::{
+    io::AsyncWriteExt,
+    net::TcpStream,
+    sync::mpsc::{Receiver, Sender},
+};
 
 #[derive(Debug)]
 struct DataCommandExecutor<Storage, User>
@@ -55,68 +45,6 @@ where
     pub logger: slog::Logger,
     pub data_cmd_rx: Option<Receiver<DataChanCmd>>,
     pub data_abort_rx: Option<Receiver<()>>,
-}
-
-use std::fmt;
-use std::pin::Pin;
-use std::task::{Context, Poll};
-use std::time::Instant;
-
-struct MeasuringWriter<W> {
-    writer: W,
-    command: &'static str,
-}
-
-struct MeasuringReader<R> {
-    reader: R,
-    command: &'static str,
-}
-
-impl<W: AsyncWrite + Unpin> AsyncWrite for MeasuringWriter<W> {
-    fn poll_write(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> std::task::Poll<Result<usize, std::io::Error>> {
-        let this = self.get_mut();
-
-        let result = Pin::new(&mut this.writer).poll_write(cx, buf);
-        if let Poll::Ready(Ok(bytes_written)) = &result {
-            metrics::inc_sent_bytes(*bytes_written, this.command);
-        }
-
-        result
-    }
-
-    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-        let this = self.get_mut();
-        Pin::new(&mut this.writer).poll_flush(cx)
-    }
-
-    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-        let this = self.get_mut();
-        Pin::new(&mut this.writer).poll_shutdown(cx)
-    }
-}
-
-impl<R: AsyncRead + Unpin> AsyncRead for MeasuringReader<R> {
-    fn poll_read(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<std::io::Result<()>> {
-        let this = self.get_mut();
-        let result = Pin::new(&mut this.reader).poll_read(cx, buf);
-        if let Poll::Ready(Ok(())) = &result {
-            let bytes_read = buf.filled().len();
-            metrics::inc_received_bytes(bytes_read, this.command);
-        }
-        result
-    }
-}
-
-impl<W> MeasuringWriter<W> {
-    fn new(writer: W, command: &'static str) -> MeasuringWriter<W> {
-        Self { writer, command }
-    }
-}
-
-impl<R> MeasuringReader<R> {
-    fn new(reader: R, command: &'static str) -> MeasuringReader<R> {
-        Self { reader, command }
-    }
 }
 
 impl<Storage, User> DataCommandExecutor<Storage, User>
@@ -188,10 +116,10 @@ where
     async fn exec_retr(self, path: String, start_pos: u64) {
         let path = self.cwd.join(path);
         let tx: Sender<ControlChanMsg> = self.control_msg_tx.clone();
-        let mut output = match Self::writer(self.socket, self.tls_policy, &self.logger, "retr").await {
+        let mut output = match writer(self.socket, self.tls_policy, &self.logger, "retr").await {
             Ok(writer) => writer,
             Err(err) => {
-                Self::report_tls_error(&self.logger, &tx, err).await;
+                report_tls_error(&self.logger, &tx, err).await;
                 return;
             }
         };
@@ -202,17 +130,7 @@ where
             .get_into((*self.user).as_ref().unwrap(), path.clone(), start_pos, &mut output)
             .await;
 
-        if let Err(err) = output.shutdown().await {
-            match err.kind() {
-                std::io::ErrorKind::BrokenPipe => {
-                    slog::debug!(self.logger, "Output stream was already closed by peer after RETR: {:?}", err);
-                }
-                std::io::ErrorKind::NotConnected => {
-                    slog::debug!(self.logger, "Output stream was already closed after RETR: {:?}", err);
-                }
-                _ => slog::warn!(self.logger, "Could not shutdown output stream after RETR: {:?}", err),
-            }
-        }
+        shutdown_writer(output.as_mut(), &self.logger, "RETR").await;
 
         let duration = start_time.elapsed();
         match result {
@@ -289,10 +207,10 @@ where
     async fn exec_stor(self, path: String, start_pos: u64) {
         let path = self.cwd.join(path);
         let tx = self.control_msg_tx.clone();
-        let input = match Self::reader(self.socket, self.tls_policy, &self.logger, "stor").await {
+        let input = match reader(self.socket, self.tls_policy, &self.logger, "stor").await {
             Ok(reader) => reader,
             Err(err) => {
-                Self::report_tls_error(&self.logger, &tx, err).await;
+                report_tls_error(&self.logger, &tx, err).await;
                 return;
             }
         };
@@ -347,10 +265,10 @@ where
     async fn exec_appe(self, path: String) {
         let path = self.cwd.join(&path);
         let tx = self.control_msg_tx.clone();
-        let input = match Self::reader(self.socket, self.tls_policy, &self.logger, "appe").await {
+        let input = match reader(self.socket, self.tls_policy, &self.logger, "appe").await {
             Ok(reader) => reader,
             Err(err) => {
-                Self::report_tls_error(&self.logger, &tx, err).await;
+                report_tls_error(&self.logger, &tx, err).await;
                 return;
             }
         };
@@ -405,10 +323,10 @@ where
     async fn exec_list_variant(self, path: Option<String>, command: ListCommand) {
         let path = self.resolve_path(path);
         let tx = self.control_msg_tx.clone();
-        let mut output = match Self::writer(self.socket, self.tls_policy, &self.logger, command.as_lower_str()).await {
+        let mut output = match writer(self.socket, self.tls_policy, &self.logger, command.as_lower_str()).await {
             Ok(writer) => writer,
             Err(err) => {
-                Self::report_tls_error(&self.logger, &tx, err).await;
+                report_tls_error(&self.logger, &tx, err).await;
                 return;
             }
         };
@@ -430,17 +348,7 @@ where
                 let mut input = cursor;
                 let result = tokio::io::copy(&mut input, &mut output).await;
 
-                if let Err(err) = output.shutdown().await {
-                    match err.kind() {
-                        std::io::ErrorKind::BrokenPipe => {
-                            slog::debug!(self.logger, "Output stream was already closed by peer after {}: {:?}", command.as_str(), err);
-                        }
-                        std::io::ErrorKind::NotConnected => {
-                            slog::debug!(self.logger, "Output stream was already closed after {}: {:?}", command.as_str(), err);
-                        }
-                        _ => slog::warn!(self.logger, "Could not shutdown output stream after {}: {:?}", command.as_str(), err),
-                    }
-                }
+                shutdown_writer(output.as_mut(), &self.logger, command.as_str()).await;
                 let duration = start_time.elapsed();
 
                 match result {
@@ -502,10 +410,10 @@ where
     async fn exec_mlsd(self, path: Option<String>) {
         let path = self.resolve_path(path);
         let tx = self.control_msg_tx.clone();
-        let mut output = match Self::writer(self.socket, self.tls_policy, &self.logger, "mlsd").await {
+        let mut output = match writer(self.socket, self.tls_policy, &self.logger, "mlsd").await {
             Ok(writer) => writer,
             Err(err) => {
-                Self::report_tls_error(&self.logger, &tx, err).await;
+                report_tls_error(&self.logger, &tx, err).await;
                 return;
             }
         };
@@ -536,17 +444,7 @@ where
                 let mut input = std::io::Cursor::new(buffer.into_bytes());
                 let result = tokio::io::copy(&mut input, &mut output).await;
 
-                if let Err(err) = output.shutdown().await {
-                    match err.kind() {
-                        std::io::ErrorKind::BrokenPipe => {
-                            slog::debug!(self.logger, "Output stream was already closed by peer after MLSD: {:?}", err);
-                        }
-                        std::io::ErrorKind::NotConnected => {
-                            slog::debug!(self.logger, "Output stream was already closed after MLSD: {:?}", err);
-                        }
-                        _ => slog::warn!(self.logger, "Could not shutdown output stream after MLSD: {:?}", err),
-                    }
-                }
+                shutdown_writer(output.as_mut(), &self.logger, "MLSD").await;
 
                 let duration = start_time.elapsed();
 
@@ -595,132 +493,6 @@ where
                 if let Err(err) = tx.send(ControlChanMsg::StorageError(err)).await {
                     slog::error!(self.logger, "Could not notify control channel of error with MLSD: {:?}", err);
                 }
-            }
-        }
-    }
-
-    #[tracing_attributes::instrument]
-    async fn accept_tls(
-        mut socket: TcpStream,
-        tls_config: Arc<rustls::ServerConfig>,
-        session_reuse: FtpsSessionReuse,
-        cmd_tls_established: bool,
-        control_cert_chain: Option<Vec<unftp_core::auth::ClientCert>>,
-        logger: &slog::Logger,
-    ) -> Result<tokio_rustls::server::TlsStream<TcpStream>, DataTlsError> {
-        // Defense in depth (PROT P already rejects plaintext control channels under `Required`).
-        // Check whether `AUTH TLS` completed on this control connection rather than whether the
-        // control channel is still encrypted, because RFC 4217 §10.2 allows resuming the TLS
-        // session of a control connection cleared with `CCC`.
-        if session_reuse == FtpsSessionReuse::Required && !cmd_tls_established {
-            slog::warn!(
-                logger,
-                "Rejecting data connection: control channel never negotiated TLS, so session reuse is impossible"
-            );
-            let _ = socket.shutdown().await;
-            return Err(DataTlsError::SessionReuseRequired);
-        }
-
-        let acceptor: TlsAcceptor = tls_config.into();
-        let mut tls_stream = match tokio::time::timeout(DATA_TLS_HANDSHAKE_TIMEOUT, acceptor.accept(socket)).await {
-            Ok(Ok(stream)) => stream,
-            Ok(Err(err)) => return Err(DataTlsError::HandshakeFailed(err)),
-            Err(_) => {
-                return Err(DataTlsError::HandshakeFailed(std::io::Error::new(
-                    std::io::ErrorKind::TimedOut,
-                    "TLS handshake timed out on data connection",
-                )));
-            }
-        };
-
-        let server_conn = tls_stream.get_ref().1;
-
-        if session_reuse == FtpsSessionReuse::Required && server_conn.handshake_kind() != Some(HandshakeKind::Resumed) {
-            slog::warn!(
-                logger,
-                "Rejecting data connection: TLS session was not resumed from the control channel";
-                "handshake_kind" => format!("{:?}", server_conn.handshake_kind())
-            );
-            let _ = tls_stream.shutdown().await;
-            return Err(DataTlsError::SessionReuseRequired);
-        }
-
-        if let Some(ref control_certs) = control_cert_chain {
-            let matches = server_conn.peer_certificates().is_some_and(|data_certs| {
-                data_certs.len() == control_certs.len() && data_certs.iter().zip(control_certs.iter()).all(|(d, c)| d.as_ref() == c.0.as_slice())
-            });
-            if !matches {
-                slog::warn!(logger, "Rejecting data connection: TLS client certificate does not match control channel");
-                let _ = tls_stream.shutdown().await;
-                return Err(DataTlsError::ClientCertMismatch);
-            }
-        }
-
-        Ok(tls_stream)
-    }
-
-    async fn report_tls_error(logger: &slog::Logger, tx: &Sender<ControlChanMsg>, err: DataTlsError) {
-        // RFC 4217 §10.2: if the server rejects or fails TLS negotiation on the data connection,
-        // close the data port and follow `150` with a `522` reply.
-        let reply = match err {
-            DataTlsError::SessionReuseRequired => Reply::new(ReplyCode::TLS_NEGOTIATION_FAILED, "TLS session reuse required on data connection"),
-            DataTlsError::ClientCertMismatch => Reply::new(ReplyCode::TLS_NEGOTIATION_FAILED, "TLS client certificate does not match control connection"),
-            DataTlsError::HandshakeFailed(io_err) => {
-                slog::warn!(logger, "TLS handshake failed on data connection: {:?}", io_err);
-                Reply::new(ReplyCode::TLS_NEGOTIATION_FAILED, "TLS handshake failed on data connection")
-            }
-        };
-        if let Err(send_err) = tx.send(ControlChanMsg::CommandChannelReply(reply)).await {
-            slog::warn!(logger, "Could not notify control channel of data TLS failure: {:?}", send_err);
-        }
-    }
-
-    #[tracing_attributes::instrument]
-    async fn writer(
-        socket: TcpStream,
-        policy: DataTlsPolicy,
-        logger: &slog::Logger,
-        command: &'static str,
-    ) -> Result<Box<dyn AsyncWrite + Send + Unpin + Sync>, DataTlsError> {
-        match policy.ftps_mode {
-            FtpsConfig::Off => Ok(Box::new(MeasuringWriter::new(socket, command)) as Box<dyn AsyncWrite + Send + Unpin + Sync>),
-            FtpsConfig::Building { .. } => panic!("Illegal state"),
-            FtpsConfig::On { tls_config } => {
-                let tls_stream = Self::accept_tls(
-                    socket,
-                    tls_config,
-                    policy.session_reuse,
-                    policy.cmd_tls_established,
-                    policy.control_cert_chain,
-                    logger,
-                )
-                .await?;
-                Ok(Box::new(MeasuringWriter::new(tls_stream, command)) as Box<dyn AsyncWrite + Send + Unpin + Sync>)
-            }
-        }
-    }
-
-    #[tracing_attributes::instrument]
-    async fn reader(
-        socket: TcpStream,
-        policy: DataTlsPolicy,
-        logger: &slog::Logger,
-        command: &'static str,
-    ) -> Result<Box<dyn AsyncRead + Send + Unpin + Sync>, DataTlsError> {
-        match policy.ftps_mode {
-            FtpsConfig::Off => Ok(Box::new(MeasuringReader::new(socket, command)) as Box<dyn AsyncRead + Send + Unpin + Sync>),
-            FtpsConfig::Building { .. } => panic!("Illegal state"),
-            FtpsConfig::On { tls_config } => {
-                let tls_stream = Self::accept_tls(
-                    socket,
-                    tls_config,
-                    policy.session_reuse,
-                    policy.cmd_tls_established,
-                    policy.control_cert_chain,
-                    logger,
-                )
-                .await?;
-                Ok(Box::new(MeasuringReader::new(tls_stream, command)) as Box<dyn AsyncRead + Send + Unpin + Sync>)
             }
         }
     }
@@ -848,110 +620,6 @@ where
     tokio::spawn(command_executor.execute(session_arc));
 }
 
-use std::time::Duration;
-
-struct HumanDuration(Duration);
-
-impl fmt::Display for HumanDuration {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let total_secs = self.0.as_secs();
-
-        let hours = total_secs / 3600;
-        let minutes = (total_secs % 3600) / 60;
-        let seconds = total_secs % 60;
-        let millis = self.0.subsec_millis();
-
-        if hours > 0 {
-            write!(f, "{}h {}m {}s {}ms", hours, minutes, seconds, millis)
-        } else if minutes > 0 {
-            write!(f, "{}m {}s {}ms", minutes, seconds, millis)
-        } else if seconds > 0 {
-            write!(f, "{}s {}ms", seconds, millis)
-        } else {
-            write!(f, "{}ms", millis)
-        }
-    }
-}
-
-struct HumanBytes(u64);
-
-impl fmt::Display for HumanBytes {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        const KIB: u64 = 1024;
-        const MIB: u64 = KIB * 1024;
-        const GIB: u64 = MIB * 1024;
-        const TIB: u64 = GIB * 1024;
-
-        if self.0 >= TIB {
-            write!(f, "{:.2} TiB", (self.0 as f64) / (TIB as f64))
-        } else if self.0 >= GIB {
-            write!(f, "{:.2} GiB", (self.0 as f64) / (GIB as f64))
-        } else if self.0 >= MIB {
-            write!(f, "{:.2} MiB", (self.0 as f64) / (MIB as f64))
-        } else if self.0 >= KIB {
-            write!(f, "{:.2} KiB", (self.0 as f64) / (KIB as f64))
-        } else {
-            write!(f, "{} B", self.0)
-        }
-    }
-}
-
-struct TransferSpeed(f64);
-
-impl fmt::Display for TransferSpeed {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let kb_per_second = self.0 / 1024.0;
-        if kb_per_second < 1.0 {
-            return write!(f, "{:.2} B/s", self.0);
-        }
-
-        let mb_per_second = kb_per_second / 1024.0;
-        if mb_per_second < 1.0 {
-            return write!(f, "{:.2} KB/s", kb_per_second);
-        }
-
-        let gb_per_second = mb_per_second / 1024.0;
-        if gb_per_second < 1.0 {
-            return write!(f, "{:.2} MB/s", mb_per_second);
-        }
-
-        write!(f, "{:.2} GB/s", gb_per_second)
-    }
-}
-
-// Collapse the StorageError kind into a client-error, server-error or unknown-error.
-// The PermissionDenied is seperated because it depends on specifics whether it is a server or client error
-// Unknown errors should not happen but need to be handled
-fn categorize_and_register_error(logger: &slog::Logger, err: &Error, command: &'static str) {
-    match err.kind() {
-        ErrorKind::PermanentFileNotAvailable => metrics::inc_transferred(command, "client-error"),
-        ErrorKind::TransientFileNotAvailable | ErrorKind::LocalError => metrics::inc_transferred(command, "server-error"),
-        ErrorKind::PermissionDenied => metrics::inc_transferred(command, "permission-error"),
-        ErrorKind::ConnectionClosed => {
-            if let Some(io_error) = err.get_io_error() {
-                match io_error.kind() {
-                    std::io::ErrorKind::ConnectionReset => metrics::inc_transferred(command, "client-interrupted"),
-                    std::io::ErrorKind::BrokenPipe => {
-                        // Clients like Cyberduck appear to close the connection prematurely for chunked downloading, generating many "errors"
-                        if command != "retr" {
-                            metrics::inc_transferred(command, "client-interrupted");
-                        }
-                    }
-                    std::io::ErrorKind::ConnectionAborted => metrics::inc_transferred(command, "network-error"), // Could be a network issue
-                    _ => {
-                        slog::debug!(logger, "Unmapped ConnectionClosed io error: {:?}", io_error);
-                        metrics::inc_transferred(command, "server-error")
-                    }
-                }
-            }
-        }
-        _ => {
-            slog::debug!(logger, "Unmapped error: {:?}", err);
-            metrics::inc_transferred(command, "unknown-error")
-        }
-    }
-}
-
 #[derive(Debug)]
 enum ListCommand {
     List,
@@ -965,6 +633,7 @@ impl ListCommand {
             ListCommand::Nlst => "NLST",
         }
     }
+
     fn as_lower_str(&self) -> &'static str {
         match self {
             ListCommand::List => "list",
