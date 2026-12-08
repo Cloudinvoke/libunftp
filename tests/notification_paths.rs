@@ -4,7 +4,6 @@ pub mod common;
 
 use async_trait::async_trait;
 use common::{TestAuthenticator, read_from_server, send_to_server, tcp_pasv_connect};
-use libunftp::ServerBuilder;
 use libunftp::notification::{DataEvent, DataListener, EventMeta};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::Path;
@@ -13,9 +12,6 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
-use unftp_sbe_fs::Filesystem;
-
-const ADDR: &str = "127.0.0.1:2156";
 
 #[derive(Debug)]
 struct RecordingListener(mpsc::UnboundedSender<DataEvent>);
@@ -74,24 +70,12 @@ async fn transfer(stream: &TcpStream, verb: &str, path: &str) {
 
 #[tokio::test(flavor = "current_thread")]
 async fn transfer_events_include_ftp_working_directory() {
-    let root = std::env::temp_dir().join(format!("libunftp-notifications-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(root.join("uploads")).unwrap();
-    let storage_root = root.clone();
     let (tx, mut events) = mpsc::unbounded_channel();
-    let server = ServerBuilder::new(Box::new(move || Filesystem::new(storage_root.clone()).unwrap()))
-        .authenticator(Arc::new(TestAuthenticator))
-        .notify_data(RecordingListener(tx))
-        .build()
-        .unwrap();
-    let server_task = tokio::spawn(async move { server.listen(ADDR).await.unwrap() });
+    let server = common::TestServer::start_with(|builder| builder.authenticator(Arc::new(TestAuthenticator)).notify_data(RecordingListener(tx))).await;
+    std::fs::create_dir(server.root.0.join("uploads")).unwrap();
 
     let result = tokio::time::timeout(Duration::from_secs(20), async {
-        let stream = loop {
-            match TcpStream::connect(ADDR).await {
-                Ok(stream) => break stream,
-                Err(_) => tokio::time::sleep(Duration::from_millis(20)).await,
-            }
-        };
+        let stream = server.connect().await;
         reply(&stream, "220").await;
         command(&stream, "USER test", "331").await;
         command(&stream, "PASS test", "230").await;
@@ -119,8 +103,5 @@ async fn transfer_events_include_ftp_working_directory() {
     })
     .await;
 
-    server_task.abort();
-    let _ = server_task.await;
-    std::fs::remove_dir_all(root).unwrap();
     result.expect("notification path test timed out");
 }

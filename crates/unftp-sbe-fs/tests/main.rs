@@ -7,7 +7,8 @@ use rstest::{fixture, rstest};
 use std::fmt::Debug;
 use std::path::PathBuf;
 use std::str;
-use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::Arc;
+use tokio::net::TcpListener;
 use unftp_core::auth::DefaultUser;
 use unftp_sbe_fs::Filesystem;
 
@@ -25,12 +26,19 @@ fn ensure_ftps_required<T: Debug>(r: Result<T>) {
     }
 }
 
-static TESTPORT: AtomicU16 = AtomicU16::new(1234);
-
 struct Harness {
     root: PathBuf,
-    _tempdir: tempfile::TempDir,
     addr: String,
+    _task: AbortOnDrop,
+    _tempdir: tempfile::TempDir,
+}
+
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 fn fs_builder(root: PathBuf) -> ServerBuilder<Filesystem, DefaultUser> {
@@ -41,19 +49,28 @@ async fn custom_server_harness<S>(s: S) -> Harness
 where
     S: Fn(PathBuf) -> ServerBuilder<Filesystem, DefaultUser>,
 {
-    let port = TESTPORT.fetch_add(1, Ordering::Relaxed);
-    let addr = format!("127.0.0.1:{}", port);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
     let tempdir = tempfile::TempDir::new().unwrap();
     let root = tempdir.path().to_path_buf();
 
-    let server = s(root.clone()).build().unwrap().listen(addr.clone());
+    let server = Arc::new(s(root.clone()).build().unwrap());
+    let task = tokio::spawn(async move {
+        loop {
+            let (stream, _) = listener.accept().await.unwrap();
+            let server = Arc::clone(&server);
+            tokio::spawn(async move {
+                let _ = server.service(stream).await;
+            });
+        }
+    });
 
-    tokio::spawn(server);
-    while async_ftp::FtpStream::connect(&addr).await.is_err() {
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    Harness {
+        root,
+        addr,
+        _task: AbortOnDrop(task),
+        _tempdir: tempdir,
     }
-
-    Harness { root, addr, _tempdir: tempdir }
 }
 
 #[fixture]

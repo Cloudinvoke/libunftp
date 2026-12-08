@@ -2,13 +2,13 @@
 
 pub mod common;
 
-use common::{read_from_server, send_to_server, tcp_connect};
+use common::{read_from_server, send_to_server};
 
 #[tokio::test(flavor = "current_thread")]
 async fn test_pass_command_successful_login() {
-    common::initialize().await;
+    let server = common::TestServer::start().await;
 
-    let stream = tcp_connect().await.unwrap();
+    let stream = server.connect().await;
 
     let mut buffer = vec![0_u8; 1024];
 
@@ -19,15 +19,13 @@ async fn test_pass_command_successful_login() {
 
     send_to_server("PASS test\r\n", &stream).await;
     assert_eq!(read_from_server(&mut buffer, &stream).await, "230 User logged in, proceed\r\n");
-
-    common::finalize().await;
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn test_pass_followed_by_pass_invalid() {
-    common::initialize().await;
+    let server = common::TestServer::start().await;
 
-    let stream = tcp_connect().await.unwrap();
+    let stream = server.connect().await;
 
     let mut buffer = vec![0_u8; 1024];
 
@@ -41,15 +39,13 @@ async fn test_pass_followed_by_pass_invalid() {
 
     send_to_server("PASS test\r\n", &stream).await;
     assert!(read_from_server(&mut buffer, &stream).await.starts_with("503"));
-
-    common::finalize().await;
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn test_pass_preceeds_user_valid() {
-    common::initialize().await;
+    let server = common::TestServer::start().await;
 
-    let stream = tcp_connect().await.unwrap();
+    let stream = server.connect().await;
 
     let mut buffer = vec![0_u8; 1024];
 
@@ -66,15 +62,13 @@ async fn test_pass_preceeds_user_valid() {
 
     send_to_server("PASS test\r\n", &stream).await;
     assert_eq!(read_from_server(&mut buffer, &stream).await, "230 User logged in, proceed\r\n");
-
-    common::finalize().await;
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn test_policy_works() {
-    common::initialize().await;
+    let server = common::TestServer::start().await;
 
-    let stream = tcp_connect().await.unwrap();
+    let stream = server.connect().await;
 
     let mut buffer = vec![0_u8; 1024];
 
@@ -124,6 +118,4 @@ async fn test_policy_works() {
 
     send_to_server("PASS test\r\n", &stream).await;
     assert_eq!(read_from_server(&mut buffer, &stream).await, "230 User logged in, proceed\r\n");
-
-    common::finalize().await;
 }
