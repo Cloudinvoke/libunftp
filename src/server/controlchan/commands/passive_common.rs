@@ -95,7 +95,7 @@ where
 {
     let binder = args.session.lock().await.binder.clone();
     let listener = match binder {
-        Some(binder) => binder.lock().await.bind(args.local_addr.ip(), args.passive_ports.clone()).await,
+        Some(binder) => binder.lock().await.bind(args.local_addr.ip().to_canonical(), args.passive_ports.clone()).await,
         None => try_port_range(args.local_addr, args.passive_ports.clone()),
     };
     let listener = match listener {
