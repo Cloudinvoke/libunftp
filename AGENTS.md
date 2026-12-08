@@ -210,7 +210,9 @@ cargo test --test <integration-test-name>
 cargo test <test-name>
 ```
 
-Many libunftp integration tests start local TCP servers on fixed ports. They may fail in restricted sandboxes or when another process already occupies the port. Such tests require permission to bind local sockets.
+Prefer OS-assigned ephemeral ports for test listeners, including FTP control and data sockets. Bind to port `0` on the appropriate test interface, read the assigned address with `local_addr()`, and keep the listener bound while handing it to the server. Connect clients to that address. This avoids collisions between concurrent test runs and removes the need to poll for the control listener to bind.
+
+If a test needs a fixed port to exercise specific behavior or work with an external fixture, document the reason. Tests that bind local sockets may need permission in restricted sandboxes.
 
 Root integration tests share test servers through helpers in `tests/common.rs`. Follow that pattern when extending an existing suite.
 
