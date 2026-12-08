@@ -190,7 +190,7 @@ mod tests {
     #[tokio::test]
     async fn a_listening_passive_port_is_not_handed_out_again() {
         let local_addr = SocketAddr::from((Ipv4Addr::LOCALHOST, 21));
-        let first = try_port_range(local_addr, 1024..=65535).unwrap();
+        let first = try_port_range(local_addr, 0..=0).unwrap();
         let port = first.local_addr().unwrap().port();
         let _listener = first.listen(1).unwrap();
 
@@ -202,7 +202,7 @@ mod tests {
     #[tokio::test]
     async fn a_passive_port_in_time_wait_is_handed_out_again() {
         let local_addr = SocketAddr::from((Ipv4Addr::LOCALHOST, 21));
-        let listener = try_port_range(local_addr, 1024..=65535).unwrap().listen(1).unwrap();
+        let listener = try_port_range(local_addr, 0..=0).unwrap().listen(1).unwrap();
         let port = listener.local_addr().unwrap().port();
         let mut client = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await.unwrap();
         let (server_side, _) = listener.accept().await.unwrap();
@@ -211,6 +211,7 @@ mod tests {
         drop(client);
         drop(listener);
 
-        assert!(try_port_range(local_addr, port..=port).is_ok());
+        let rebound = try_port_range(local_addr, port..=port).unwrap().listen(1).unwrap();
+        assert_eq!(rebound.local_addr().unwrap().port(), port);
     }
 }
