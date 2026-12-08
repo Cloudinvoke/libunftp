@@ -93,7 +93,14 @@ where
         if let Some(connection) = session.control_connection {
             let destination_ip = match connection.destination.ip() {
                 IpAddr::V4(ip) => ip,
-                IpAddr::V6(_) => panic!("Won't happen since PASV only does IP V4."),
+                IpAddr::V6(_) => {
+                    // PASV cannot carry an IPv6 address, so refuse the request instead of panicking.
+                    slog::warn!(self.logger, "PASV is not supported on an IPv6 control connection");
+                    if tx.send(Err(PortAllocationError)).is_err() {
+                        slog::error!(self.logger, "Could not send port allocation error to PASV handler");
+                    }
+                    return;
+                }
             };
 
             let result = match port {
