@@ -9,7 +9,6 @@
 use crate::{
     auth::UserDetail,
     server::{
-        ControlChanErrorKind,
         chancomms::SwitchboardSender,
         controlchan::{
             Reply, ReplyCode,
@@ -41,11 +40,12 @@ where
     Storage: StorageBackend<User> + 'static,
 {
     async fn build_reply(&self, args: &CommandContext<Storage, User>, port: u16) -> Result<Reply, ControlChanError> {
-        let conn_addr = match args.local_addr {
-            std::net::SocketAddr::V4(addr) => *addr.ip(),
-            std::net::SocketAddr::V6(_) => {
-                slog::error!(args.logger, "local address is ipv6! we only listen on ipv4, so this shouldn't happen");
-                return Err(ControlChanErrorKind::InternalServerError.into());
+        // An IPv4 client of a dual-stack listener has an IPv4-mapped IPv6 local address.
+        let conn_addr = match args.local_addr.ip().to_canonical() {
+            std::net::IpAddr::V4(ip) => ip,
+            std::net::IpAddr::V6(_) => {
+                slog::warn!(args.logger, "PASV is not supported for IPv6 control connections");
+                return Ok(Reply::new(ReplyCode::CantOpenDataConnection, "PASV is not supported for IPv6 connections"));
             }
         };
         Ok(make_pasv_reply(&args.logger, args.passive_host.clone(), &conn_addr, port).await)

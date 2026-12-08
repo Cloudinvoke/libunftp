@@ -91,14 +91,16 @@ where
         let port = self.switchboard.reserve(session_arc.clone()).await;
         let session = session_arc.lock().await;
         if let Some(connection) = session.control_connection {
-            let destination_ip = match connection.destination.ip() {
-                IpAddr::V4(ip) => ip,
-                IpAddr::V6(_) => panic!("Won't happen since PASV only does IP V4."),
-            };
-
-            let result = match port {
-                Ok(port) => Ok(super::controlchan::commands::make_pasv_reply(&self.logger, self.options.passive_host.clone(), &destination_ip, port).await),
-                Err(_) => Err(PortAllocationError),
+            // An IPv4 client of a dual-stack listener has an IPv4-mapped IPv6 destination address.
+            let result = match (connection.destination.ip().to_canonical(), port) {
+                (IpAddr::V4(destination_ip), Ok(port)) => {
+                    Ok(super::controlchan::commands::make_pasv_reply(&self.logger, self.options.passive_host.clone(), &destination_ip, port).await)
+                }
+                (IpAddr::V6(_), _) => {
+                    slog::warn!(self.logger, "PASV is not supported for IPv6 control connections");
+                    Err(PortAllocationError)
+                }
+                (IpAddr::V4(_), Err(_)) => Err(PortAllocationError),
             };
 
             if tx.send(result).is_err() {
