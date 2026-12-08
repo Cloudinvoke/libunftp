@@ -80,34 +80,36 @@ where
 
     async fn select_and_register_passive_port(&mut self, session_arc: SharedSession<Storage, User>, tx: oneshot::Sender<Result<Reply, PortAllocationError>>) {
         slog::info!(self.logger, "Received internal message to allocate data port");
-        // 1. reserve a port
-        // 2. put the session_arc and tx in the hashmap with srcip+dstport as key
-        // 3. put expiry time in LIFO list
-        // 4. send reply to the client: "Entering Passive Mode ({},{},{},{},{},{})"
 
-        let port = self.switchboard.reserve(session_arc.clone()).await;
-        let session = session_arc.lock().await;
-        if let Some(connection) = session.control_connection {
-            // An IPv4 client of a dual-stack listener has an IPv4-mapped IPv6 destination address.
-            let result = match (connection.destination.ip().to_canonical(), port) {
-                (IpAddr::V4(destination_ip), Ok(port)) => {
-                    Ok(super::controlchan::commands::make_pasv_reply(&self.logger, self.options.passive_host.clone(), &destination_ip, port).await)
-                }
-                (IpAddr::V6(_), _) => {
-                    slog::warn!(self.logger, "PASV is not supported for IPv6 control connections");
-                    Err(PortAllocationError)
-                }
-                (IpAddr::V4(_), Err(_)) => Err(PortAllocationError),
-            };
-
-            if tx.send(result).is_err() {
-                slog::error!(self.logger, "Could not send port allocation reply to PASV handler");
-            }
-        } else {
+        let connection = session_arc.lock().await.control_connection;
+        let Some(connection) = connection else {
             slog::error!(self.logger, "Could not allocate port for session without connection details");
             if tx.send(Err(PortAllocationError)).is_err() {
                 slog::error!(self.logger, "Could not send port allocation error to PASV handler");
             }
+            return;
+        };
+
+        // Refuse IPv6 before reserving a switchboard entry; PASV cannot encode an IPv6 address.
+        let destination_ip = match connection.destination.ip().to_canonical() {
+            IpAddr::V4(ip) => ip,
+            IpAddr::V6(_) => {
+                slog::warn!(self.logger, "PASV is not supported on an IPv6 control connection");
+                if tx.send(Err(PortAllocationError)).is_err() {
+                    slog::error!(self.logger, "Could not send port allocation error to PASV handler");
+                }
+                return;
+            }
+        };
+
+        let port = self.switchboard.reserve(session_arc.clone()).await;
+        let result = match port {
+            Ok(port) => Ok(super::controlchan::commands::make_pasv_reply(&self.logger, self.options.passive_host.clone(), &destination_ip, port).await),
+            Err(_) => Err(PortAllocationError),
+        };
+
+        if tx.send(result).is_err() {
+            slog::error!(self.logger, "Could not send port allocation reply to PASV handler");
         }
     }
 }
