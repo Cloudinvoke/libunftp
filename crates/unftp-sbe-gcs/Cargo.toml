@@ -21,7 +21,6 @@ readme = "README.md"
 async-trait.workspace = true
 base64.workspace = true
 bytes.workspace = true
-chrono = { workspace = true, features = ["std", "serde"] }
 futures.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
@@ -33,7 +32,7 @@ percent-encoding.workspace = true
 rustls-webpki.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-time = "0.3.55"
+time = { workspace = true, features = ["formatting", "parsing", "serde"] }
 tokio = { workspace = true, features = ["rt", "net", "sync", "io-util", "time", "fs"] }
 tokio-util = { workspace = true, features = ["codec", "compat"] }
 tracing.workspace = true

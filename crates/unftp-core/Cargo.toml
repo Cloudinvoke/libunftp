@@ -17,8 +17,8 @@ readme = "README.md"
 
 [dependencies]
 async-trait.workspace = true
-chrono = { workspace = true, default-features = false, features = ["clock", "std"] }
 derive_more.workspace = true
+time = { workspace = true, features = ["formatting", "macros"] }
 libc = "0.2"
 md-5 = "0.11.0"
 thiserror.workspace = true

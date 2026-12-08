@@ -33,7 +33,6 @@ tracing-attributes.workspace = true
 [dev-dependencies]
 async_ftp = "6.0.0"
 async-trait.workspace = true
-chrono = "0.4.45"
 libunftp = { path = "../../", features = ["proxy_protocol"] }
 more-asserts = "0.3.1"
 pretty_assertions = "1.4.1"
