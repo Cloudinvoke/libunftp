@@ -2,13 +2,13 @@
 
 pub mod common;
 
-use common::{read_from_server, send_to_server, tcp_connect};
+use common::{read_from_server, send_to_server};
 use tokio::{io::AsyncReadExt, net::TcpListener};
 
 #[tokio::test(flavor = "current_thread")]
 async fn eprt_opens_active_data_connection() {
-    common::initialize().await;
-    let control = tcp_connect().await.unwrap();
+    let server = common::TestServer::start().await;
+    let control = server.connect().await;
     let mut reply = [0_u8; 1024];
     assert!(read_from_server(&mut reply, &control).await.starts_with("220 "));
     send_to_server("USER test\r\n", &control).await;
@@ -44,7 +44,6 @@ async fn eprt_opens_active_data_connection() {
     let mut listing = Vec::new();
     data.read_to_end(&mut listing).await.unwrap();
     assert!(read_from_server(&mut reply, &control).await.starts_with("226 "));
-    common::finalize().await;
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -60,7 +59,9 @@ async fn eprt_works_over_ipv6() {
     let control_addr = control_listener.local_addr().unwrap();
     let data_listener = TcpListener::bind("[::1]:0").await.unwrap();
     let data_port = data_listener.local_addr().unwrap().port();
-    let server = ServerBuilder::new(Box::new(|| Filesystem::new(std::env::temp_dir()).unwrap()))
+    let root = common::TempRoot::new();
+    let storage_root = root.0.clone();
+    let server = ServerBuilder::new(Box::new(move || Filesystem::new(storage_root.clone()).unwrap()))
         .active_passive_mode(ActivePassiveMode::ActiveAndPassive)
         .build()
         .unwrap();
@@ -93,7 +94,11 @@ async fn feat_omits_eprt_when_active_mode_is_disabled() {
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let server = ServerBuilder::new(Box::new(|| Filesystem::new(std::env::temp_dir()).unwrap())).build().unwrap();
+    let root = common::TempRoot::new();
+    let storage_root = root.0.clone();
+    let server = ServerBuilder::new(Box::new(move || Filesystem::new(storage_root.clone()).unwrap()))
+        .build()
+        .unwrap();
     let task = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.unwrap();
         server.service(stream).await.unwrap();
