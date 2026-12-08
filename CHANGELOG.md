@@ -2,12 +2,16 @@
 
 ### Unreleased
 
-- [#600](https://github.com/Cloudinvoke/libunftp/issues/600) On Windows, don't set `SO_REUSEADDR` on passive
-  data ports in legacy passive mode. There it let two sessions listen on the same port, so a data connection could
-  reach the wrong session or be reset.
-- unftp-auth-jsonfile: [#620](https://github.com/Cloudinvoke/libunftp/issues/620) Match `allowed_ip_ranges` for an IPv4 client
+- unftp-auth-jsonfile: [#636](https://github.com/Cloudinvoke/libunftp/pull/636) Match `allowed_ip_ranges` for an IPv4 client
   of a dual-stack listener (`[::]`), whose address arrives IPv4-mapped (`::ffff:a.b.c.d`). It was refused with
   `IpDisallowed`.
+- unftp-sbe-fs: [#612](https://github.com/Cloudinvoke/libunftp/pull/612) Stop reading a filesystem listing when its client disconnects without panicking.
+
+### libunftp 0.26.0
+
+- [#646](https://github.com/Cloudinvoke/libunftp/pull/646) On Windows, don't set `SO_REUSEADDR` on passive
+  data ports in legacy passive mode. There it let two sessions listen on the same port, so a data connection could
+  reach the wrong session or be reset.
 - **BREAKING**: [#621](https://github.com/Cloudinvoke/libunftp/pull/621) Enforce TLS session reuse on FTPS data connections by default to prevent data
   connection stealing ([#320](https://github.com/Cloudinvoke/libunftp/issues/320)). Data
   connections using TLS must now resume a TLS session established on the same control connection;
@@ -53,6 +57,15 @@
   address instead of the client address from the PROXY header. The JSON-file authenticator's
   `allowed_ip_ranges` now match client addresses rather than the load balancer's.
   Thanks to [@abeljouve](https://github.com/abeljouve).
+
+- [#635](https://github.com/Cloudinvoke/libunftp/pull/635) Add the FTPS `CCC` command to clear the control channel after authentication.
+- [#631](https://github.com/Cloudinvoke/libunftp/pull/631) Enforce configured data-channel TLS policy for every transfer command.
+- [#634](https://github.com/Cloudinvoke/libunftp/pull/634) Return `530` for unauthenticated data commands before checking data TLS policy.
+- [#617](https://github.com/Cloudinvoke/libunftp/pull/617) Support extended active FTP connections with `EPRT`.
+- [#638](https://github.com/Cloudinvoke/libunftp/pull/638) Fix `PASV` for IPv4 clients on dual-stack listeners; [#639](https://github.com/Cloudinvoke/libunftp/pull/639) reject `PASV` over IPv6 in pooled mode without panicking.
+- [#643](https://github.com/Cloudinvoke/libunftp/pull/643) Accept a prebound FTP control listener.
+- [#613](https://github.com/Cloudinvoke/libunftp/pull/613) Allow repeated calls to `Server::service` and share failed-login state ([#630](https://github.com/Cloudinvoke/libunftp/pull/630)) and the configured binder across connections.
+- [#649](https://github.com/Cloudinvoke/libunftp/pull/649) Update compatible dependencies.
 
 ### libunftp 0.25.1
 
