@@ -60,6 +60,32 @@ pub(super) enum DataTlsError {
     HandshakeFailed(std::io::Error),
 }
 
+/// A TLS upload must reply to the peer's close_notify before the storage backend
+/// drops its reader ([RFC 8446 section 6.1](https://www.rfc-editor.org/rfc/rfc8446#section-6.1)).
+/// Python's FTP_TLS waits for this reply in SSLSocket.unwrap().
+/// Keep this in the transport layer so every storage backend gets the same teardown.
+struct UploadTlsReader {
+    stream: tokio_rustls::server::TlsStream<TcpStream>,
+    eof: bool,
+}
+
+impl AsyncRead for UploadTlsReader {
+    fn poll_read(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<std::io::Result<()>> {
+        let this = self.get_mut();
+        if buf.remaining() == 0 {
+            return Poll::Ready(Ok(()));
+        }
+        if !this.eof {
+            let before = buf.filled().len();
+            match Pin::new(&mut this.stream).poll_read(cx, buf) {
+                Poll::Ready(Ok(())) if buf.filled().len() == before => this.eof = true,
+                result => return result,
+            }
+        }
+        Pin::new(&mut this.stream).poll_shutdown(cx)
+    }
+}
+
 /// [`AsyncWrite`] wrapper that records outgoing byte metrics per FTP command.
 struct MeasuringWriter<W> {
     writer: W,
@@ -246,7 +272,13 @@ pub(super) async fn reader(
                 logger,
             )
             .await?;
-            Ok(Box::new(MeasuringReader::new(tls_stream, command)) as Box<dyn AsyncRead + Send + Unpin + Sync>)
+            Ok(Box::new(MeasuringReader::new(
+                UploadTlsReader {
+                    stream: tls_stream,
+                    eof: false,
+                },
+                command,
+            )) as Box<dyn AsyncRead + Send + Unpin + Sync>)
         }
     }
 }

@@ -188,6 +188,10 @@ Please feel free to create a Github issue if you encounter any problems.
 Want to submit a feature request or develop your own storage or authentication back-end? Then head over to
 our [contribution guide](https://github.com/Cloudinvoke/libunftp/blob/master/CONTRIBUTING.md).
 
+Real-client FTP/FTPS compatibility checks are opt-in: run `make test-interop`.
+See the [interoperability test guide](tests/real_clients/README.md) for prerequisites,
+coverage, and the reasons behind the protocol and TLS assertions.
+
 ## License
 
 You're free to use, modify and distribute this software under the terms of

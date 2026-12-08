@@ -1254,3 +1254,43 @@ async fn unauthenticated_data_commands_return_530_before_data_tls_check() {
         server_task.await.unwrap();
     }
 }
+
+// A successful upload includes an orderly TLS shutdown, not just a 226 reply.
+// FTP_TLS.unwrap() waits for the peer's close_notify before reading that reply.
+#[tokio::test(flavor = "current_thread")]
+async fn tls_upload_replies_with_close_notify() {
+    const TLS12: &[&SupportedProtocolVersion] = &[&rustls::version::TLS12];
+    const TLS13: &[&SupportedProtocolVersion] = &[&rustls::version::TLS13];
+    for (flags, versions) in [(TlsFlags::V1_2, TLS12), (TlsFlags::V1_3, TLS13)] {
+        let server = common::TestServer::start_with(|b| {
+            b.passive_ports(0..=0)
+                .ftps(CERTS, KEY)
+                .ftps_tls_flags(flags)
+                .ftps_session_reuse(FtpsSessionReuse::Optional)
+        })
+        .await;
+        let addr = server.addr.to_string();
+        tokio::task::spawn_blocking(move || {
+            let config = client_config_for(versions, false);
+            let mut control = FtpsControlClient::connect_and_login(&addr, config.clone());
+            for command in ["STOR upload", "APPE upload"] {
+                let mut tcp = TcpStream::connect(control.pasv()).unwrap();
+                tcp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                tcp.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
+                assert!(control.cmd(command).starts_with("150"));
+                let mut tls = ClientConnection::new(config.clone(), ServerName::try_from("localhost").unwrap()).unwrap();
+                let mut stream = rustls::Stream::new(&mut tls, &mut tcp);
+                stream.write_all(b"payload").unwrap();
+                stream.conn.send_close_notify();
+                stream.flush().unwrap();
+                // rustls returns UnexpectedEof for a bare TCP close. Ok(0) proves
+                // the server sent close_notify, including after an append.
+                assert_eq!(stream.read(&mut [0; 1]).unwrap(), 0);
+                assert!(control.read_reply().starts_with("226"));
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(std::fs::read(server.root.0.join("upload")).unwrap(), b"payloadpayload");
+    }
+}
