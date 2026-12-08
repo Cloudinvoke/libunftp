@@ -34,7 +34,9 @@ where
 
 #[tracing_attributes::instrument]
 pub(crate) fn try_port_range(local_addr: SocketAddr, passive_ports: RangeInclusive<u16>) -> io::Result<TcpSocket> {
-    let ip = local_addr.ip();
+    // A dual-stack control connection has an IPv4-mapped local address. Bind an IPv4 socket for it so the
+    // passive port is bound to the same address that the PASV reply advertises.
+    let ip = local_addr.ip().to_canonical();
     let rng_length = passive_ports.end() - passive_ports.start() + 1;
 
     let mut socket: io::Result<TcpSocket> = Err(io::Error::new(io::ErrorKind::InvalidInput, "Bind retries cannot be 0"));
