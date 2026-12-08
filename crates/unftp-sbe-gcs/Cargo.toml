@@ -42,7 +42,7 @@ yup-oauth2 = { version = "12.1.2", default-features = false, features = ["hyper-
 
 [dev-dependencies]
 async_ftp = "6.0.0"
-clap = { version = "4.6.7", features = ["env"] }
+clap = { version = "4.6.10", features = ["env"] }
 libunftp.workspace = true
 lazy_static.workspace = true
 more-asserts = "0.3.1"

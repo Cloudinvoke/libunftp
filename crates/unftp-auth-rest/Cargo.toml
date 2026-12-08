@@ -26,7 +26,7 @@ hyper-util.workspace = true
 unftp-core.workspace = true
 percent-encoding.workspace = true
 rustls-webpki.workspace = true
-regex = "1.13.1"
+regex = "1.13.2"
 serde_json.workspace = true
 tokio = { workspace = true, features = ["rt", "net", "sync", "io-util", "time"] }
 tracing.workspace = true
