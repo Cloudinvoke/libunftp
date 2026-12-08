@@ -216,6 +216,27 @@ If a test needs a fixed port to exercise specific behavior or work with an exter
 
 Root integration tests share test servers through helpers in `tests/common.rs`. Follow that pattern when extending an existing suite.
 
+### Real FTP client interoperability
+
+When adding or changing client-visible behavior in libunftp, review
+`tests/real_clients.rs` and its [coverage guide](tests/real_clients/README.md).
+This includes commands and replies, authentication, FTPS and TLS policy, data
+transfers, listing formats, listener behavior, and storage behavior observable
+through FTP. Add or extend a scenario for a relevant real client when it can
+exercise the change. Check both success and rejection paths where applicable;
+assert the expected reply or transferred bytes, not just a process exit code.
+Keep the guide's coverage table and explanation of *why* the scenario matters
+in sync with the tests. If the change has no meaningful real-client scenario,
+explain that judgment in the handoff or pull request.
+
+The suite is opt-in because it needs external executables. Run
+`make test-interop` (or `cargo test --test real_clients -- --ignored --nocapture`)
+when the prerequisites in the guide are available. Ordinary workspace tests
+compile but do not execute these cases. Report any missing prerequisite and
+which interoperability cases you could not run; do not silently skip a client
+or weaken an assertion to accommodate it. Keep focused Rust protocol tests for
+edge cases that real clients cannot reliably produce.
+
 ### Required checks before submitting a pull request
 
 The repository-provided aggregate check is:

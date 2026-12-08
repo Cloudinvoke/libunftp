@@ -40,3 +40,7 @@ pr-prep: # Runs checks to ensure you're ready for a pull request
 .PHONY: publish
 publish: # Publishes the lib to crates.io
 	cargo publish --verbose
+
+.PHONY: test-interop
+test-interop: # Runs opt-in real FTP client interoperability tests
+	cargo test --test real_clients -- --ignored --nocapture
