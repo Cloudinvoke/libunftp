@@ -4,16 +4,16 @@ pub mod common;
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
-use common::{read_from_server, send_to_server, tcp_connect};
+use common::{read_from_server, send_to_server};
 use tokio::io::AsyncWriteExt;
 
 use crate::common::tcp_pasv_connect;
 
 #[tokio::test(flavor = "current_thread")]
 async fn test_rename() {
-    common::initialize().await;
+    let server = common::TestServer::start().await;
 
-    let stream = tcp_connect().await.unwrap();
+    let stream = server.connect().await;
 
     let mut buffer = vec![0_u8; 1024];
 
@@ -59,15 +59,13 @@ async fn test_rename() {
 
     send_to_server(&format!("DELE {dst}\r\n"), &stream).await;
     assert_eq!(read_from_server(&mut buffer, &stream).await, "250 Successfully removed\r\n");
-
-    common::finalize().await;
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn test_rename_no_file() {
-    common::initialize().await;
+    let server = common::TestServer::start().await;
 
-    let stream = tcp_connect().await.unwrap();
+    let stream = server.connect().await;
 
     let mut buffer = vec![0_u8; 1024];
 
@@ -82,8 +80,6 @@ async fn test_rename_no_file() {
     let missing = format!("rename_missing_{}.txt", uuid::Uuid::new_v4());
     send_to_server(&format!("RNFR {missing}\r\n"), &stream).await;
     assert_eq!(read_from_server(&mut buffer, &stream).await, "550 File not found\r\n");
-
-    common::finalize().await;
 }
 
 /// Returns `(ip, port)` for a standard FTP `227` reply line.

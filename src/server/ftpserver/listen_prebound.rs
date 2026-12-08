@@ -14,10 +14,7 @@ use crate::{
     },
     storage::StorageBackend,
 };
-use std::{
-    net::{IpAddr, SocketAddr},
-    sync::Arc,
-};
+use std::{net::IpAddr, sync::Arc};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::oneshot;
 
@@ -27,7 +24,7 @@ where
     Storage: StorageBackend<User>,
     User: UserDetail,
 {
-    pub bind_address: SocketAddr,
+    pub listener: tokio::net::TcpListener,
     pub logger: slog::Logger,
     #[cfg_attr(not(feature = "proxy_protocol"), allow(dead_code))]
     pub external_control_port: Option<u16>,
@@ -83,10 +80,6 @@ where
 
     async fn select_and_register_passive_port(&mut self, session_arc: SharedSession<Storage, User>, tx: oneshot::Sender<Result<Reply, PortAllocationError>>) {
         slog::info!(self.logger, "Received internal message to allocate data port");
-        // 1. reserve a port
-        // 2. put the session_arc and tx in the hashmap with srcip+dstport as key
-        // 3. put expiry time in LIFO list
-        // 4. send reply to the client: "Entering Passive Mode ({},{},{},{},{},{})"
 
         let connection = session_arc.lock().await.control_connection;
         let Some(connection) = connection else {

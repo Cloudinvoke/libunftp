@@ -1,34 +1,16 @@
 #![allow(missing_docs)]
 
+pub mod common;
+
 use libunftp::ServerBuilder;
-use std::time::Duration;
+use std::net::SocketAddr;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 use unftp_sbe_fs::Filesystem;
 
-const DEFAULT_ADDR: &str = "127.0.0.1:2170";
-const CUSTOM_ADDR: &str = "127.0.0.1:2171";
-
-async fn serve(addr: &'static str, help_text: Option<Vec<&'static str>>) {
-    let root = std::env::temp_dir();
-    let mut builder = ServerBuilder::new(Box::new(move || Filesystem::new(root.clone()).unwrap())).greeting("Welcome test");
-    if let Some(lines) = help_text {
-        builder = builder.help_text(lines);
-    }
-    builder.build().unwrap().listen(addr).await.unwrap();
-}
-
 /// The reply to HELP, every line of it, once logged in
-async fn help_reply(addr: &str) -> Vec<String> {
-    let mut stream = None;
-    for _ in 0..50 {
-        if let Ok(s) = TcpStream::connect(addr).await {
-            stream = Some(s);
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    let mut stream = BufReader::new(stream.expect("server did not start"));
+async fn help_reply(addr: SocketAddr) -> Vec<String> {
+    let mut stream = BufReader::new(TcpStream::connect(addr).await.unwrap());
     let mut line = String::new();
 
     async fn send(stream: &mut BufReader<TcpStream>, line: &mut String, command: &str, expected: &str) {
@@ -58,19 +40,21 @@ async fn help_reply(addr: &str) -> Vec<String> {
 
 #[tokio::test(flavor = "current_thread")]
 async fn help_text_default_is_unchanged() {
-    tokio::spawn(serve(DEFAULT_ADDR, None));
-    let reply = help_reply(DEFAULT_ADDR).await;
+    let server = common::TestServer::start_with(|builder| builder.greeting("Welcome test")).await;
+    let reply = help_reply(server.addr).await;
     assert_eq!(reply[0], "214-Help:");
     assert!(reply.iter().any(|l| l.starts_with("Powered by libunftp: ")), "{reply:?}");
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn help_text_replaces_the_reply() {
-    tokio::spawn(serve(
-        CUSTOM_ADDR,
-        Some(vec!["The following commands are recognized.", " ABOR CWD LIST", "Help OK."]),
-    ));
-    let reply = help_reply(CUSTOM_ADDR).await;
+    let server = common::TestServer::start_with(|builder| {
+        builder
+            .greeting("Welcome test")
+            .help_text(["The following commands are recognized.", " ABOR CWD LIST", "Help OK."])
+    })
+    .await;
+    let reply = help_reply(server.addr).await;
     assert_eq!(reply, ["214-The following commands are recognized.", " ABOR CWD LIST", "214 Help OK."]);
 }
 

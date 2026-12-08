@@ -1,58 +1,90 @@
 #![allow(missing_docs)]
+#![allow(dead_code)]
 
 use async_trait::async_trait;
-use lazy_static::*;
-use libunftp::ServerBuilder;
 use libunftp::options::{ActivePassiveMode, FailedLoginsBlock, FailedLoginsPolicy};
+use libunftp::{Server, ServerBuilder};
 use std::io::Error;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::Arc;
-use tokio::net::TcpStream;
-use tokio::sync::Mutex;
-use unftp_core::auth::{AuthenticationError, Authenticator, Credentials, Principal};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::task::JoinHandle;
+use unftp_core::auth::{AuthenticationError, Authenticator, Credentials, DefaultUser, Principal};
 use unftp_sbe_fs::Filesystem;
 
-lazy_static! {
-    static ref CONSUMERS: Arc<Mutex<i32>> = Arc::new(Mutex::new(0));
-}
+pub struct TempRoot(pub PathBuf);
 
-pub async fn run_with_auth() {
-    let addr = "127.0.0.1:2150";
-    let root = std::env::temp_dir();
-    let server = ServerBuilder::new(Box::new(move || Filesystem::new(root.clone()).unwrap()))
-        .active_passive_mode(ActivePassiveMode::ActiveAndPassive)
-        .authenticator(Arc::new(TestAuthenticator {}))
-        .greeting("Welcome test")
-        .failed_logins_policy(FailedLoginsPolicy::new(3, std::time::Duration::new(5, 0), FailedLoginsBlock::User))
-        .build()
-        .unwrap();
-    server.listen(addr).await.unwrap();
-}
-
-pub async fn initialize() {
-    let count = Arc::clone(&CONSUMERS);
-    let mut lock = count.lock().await;
-    *lock += 1;
-    if *lock == 1 {
-        tokio::spawn(run_with_auth());
+impl TempRoot {
+    pub fn new() -> Self {
+        let path = std::env::temp_dir().join(format!("libunftp-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&path).unwrap();
+        Self(path)
     }
-    drop(lock);
 }
 
-pub async fn finalize() {
-    let count = Arc::clone(&CONSUMERS);
-    let mut lock = count.lock().await;
-    *lock -= 1;
-    drop(lock);
-    loop {
-        let lock = count.lock().await;
-        if *lock > 0 {
-            drop(lock);
-            tokio::time::sleep(std::time::Duration::new(1, 0)).await;
-        } else {
-            drop(lock);
-            break;
-        }
+impl Default for TempRoot {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Drop for TempRoot {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+pub struct TestServer {
+    pub addr: SocketAddr,
+    pub root: TempRoot,
+    task: JoinHandle<()>,
+}
+
+impl TestServer {
+    pub async fn start() -> Self {
+        Self::start_with(|builder| {
+            builder
+                .active_passive_mode(ActivePassiveMode::ActiveAndPassive)
+                .authenticator(Arc::new(TestAuthenticator {}))
+                .greeting("Welcome test")
+                .failed_logins_policy(FailedLoginsPolicy::new(3, std::time::Duration::new(5, 0), FailedLoginsBlock::User))
+        })
+        .await
+    }
+
+    pub async fn start_with(configure: impl FnOnce(ServerBuilder<Filesystem, DefaultUser>) -> ServerBuilder<Filesystem, DefaultUser>) -> Self {
+        let root = TempRoot::new();
+        let storage_root = root.0.clone();
+        let builder = ServerBuilder::new(Box::new(move || Filesystem::new(storage_root.clone()).unwrap()));
+        let server = configure(builder).build().unwrap();
+        Self::serve(root, server).await
+    }
+
+    pub async fn serve(root: TempRoot, server: Server<Filesystem, DefaultUser>) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = Arc::new(server);
+        let task = tokio::spawn(async move {
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                let server = Arc::clone(&server);
+                tokio::spawn(async move {
+                    let _ = server.service(stream).await;
+                });
+            }
+        });
+        Self { addr, root, task }
+    }
+
+    pub async fn connect(&self) -> TcpStream {
+        TcpStream::connect(self.addr).await.unwrap()
+    }
+}
+
+impl Drop for TestServer {
+    fn drop(&mut self) {
+        self.task.abort();
     }
 }
 
@@ -81,23 +113,6 @@ pub async fn send_to_server(buffer: &str, stream: &TcpStream) {
             }
             Err(e) => panic!("{}", e),
         };
-    }
-}
-
-pub async fn tcp_connect() -> Result<TcpStream, Error> {
-    let mut errcount: i32 = 0;
-    loop {
-        match TcpStream::connect("127.0.0.1:2150").await {
-            Ok(s) => return Ok(s),
-            Err(e) => {
-                if errcount > 2 {
-                    return Err(e);
-                }
-                errcount += 1;
-                tokio::time::sleep(std::time::Duration::new(1, 0)).await;
-                continue;
-            }
-        }
     }
 }
 

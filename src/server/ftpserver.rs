@@ -1048,8 +1048,67 @@ where
     ///
     #[tracing_attributes::instrument]
     pub async fn listen<T: Into<String> + Debug>(self, bind_address: T) -> std::result::Result<(), ServerError> {
-        let logger = self.logger.clone();
         let bind_address: SocketAddr = bind_address.into().parse()?;
+        let listener = tokio::net::TcpListener::bind(bind_address).await?;
+        self.listen_with_listener(listener).await
+    }
+
+    /// Runs the FTP server using an already bound control listener.
+    ///
+    /// Use this when your application needs to control socket setup or know the bound
+    /// address before starting the server. Integration tests can bind to port zero,
+    /// read the OS-assigned address with `local_addr()`, and hand off the same socket.
+    /// The port stays reserved throughout the handoff, so parallel tests do not have
+    /// to coordinate port numbers or race another process to rebind the port.
+    ///
+    /// An embedded application can also configure socket options before binding or pass
+    /// in a listener supplied by its supervisor. The server takes ownership and handles
+    /// accepting connections and shutdown as it does with [`Self::listen`].
+    /// This works in legacy, pooled, and PROXY protocol modes. In pooled mode, the
+    /// server binds the configured passive data ports separately.
+    ///
+    /// # Examples
+    ///
+    /// Start on an OS-assigned loopback port and connect a test client.
+    ///
+    /// ```no_run
+    /// use libunftp::ServerBuilder;
+    /// use tokio::net::{TcpListener, TcpStream};
+    /// use unftp_sbe_fs::Filesystem;
+    ///
+    /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
+    /// let listener = TcpListener::bind("127.0.0.1:0").await?;
+    /// let addr = listener.local_addr()?;
+    /// let server = ServerBuilder::new(Box::new(|| Filesystem::new("/srv/ftp").unwrap()))
+    ///     .build()?;
+    /// let server_task = tokio::spawn(server.listen_with_listener(listener));
+    /// let client = TcpStream::connect(addr).await?;
+    /// // Run the FTP assertions using client.
+    /// drop(client);
+    /// server_task.abort();
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// Set the socket's accept backlog before handing it to the server.
+    ///
+    /// ```no_run
+    /// use libunftp::ServerBuilder;
+    /// use tokio::net::TcpSocket;
+    /// use unftp_sbe_fs::Filesystem;
+    ///
+    /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
+    /// let socket = TcpSocket::new_v4()?;
+    /// socket.bind("127.0.0.1:2121".parse()?)?;
+    /// let listener = socket.listen(128)?;
+    /// let server = ServerBuilder::new(Box::new(|| Filesystem::new("/srv/ftp").unwrap()))
+    ///     .build()?;
+    /// server.listen_with_listener(listener).await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn listen_with_listener(self, listener: tokio::net::TcpListener) -> std::result::Result<(), ServerError> {
+        let logger = self.logger.clone();
         let shutdown_notifier = Arc::new(shutdown::Notifier::new());
 
         let failed_logins = self.failed_logins.clone();
@@ -1061,7 +1120,7 @@ where
                 switchboard.start_scavenger(shutdown_notifier.clone());
                 Box::pin(
                     listen_prebound::PreboundListener {
-                        bind_address,
+                        listener,
                         logger: self.logger.clone(),
                         external_control_port,
                         options: (&self).into(),
@@ -1077,7 +1136,7 @@ where
                 switchboard.start_scavenger(shutdown_notifier.clone());
                 Box::pin(
                     listen_prebound::PreboundListener {
-                        bind_address,
+                        listener,
                         logger: self.logger.clone(),
                         external_control_port: None,
                         options: (&self).into(),
@@ -1090,7 +1149,7 @@ where
             }
             ListenerMode::Legacy => Box::pin(
                 listen::Listener {
-                    bind_address,
+                    listener,
                     logger: self.logger.clone(),
                     options: (&self).into(),
                     shutdown_topic: shutdown_notifier.clone(),

@@ -5,6 +5,7 @@ use crate::server::failed_logins::FailedLoginsCache;
 use crate::server::shutdown;
 use crate::{auth::UserDetail, server::controlchan, storage::StorageBackend};
 use std::ffi::OsString;
+#[cfg(unix)]
 use std::net::SocketAddr;
 #[cfg(unix)]
 use std::os::fd::AsRawFd;
@@ -18,7 +19,7 @@ where
     Storage: StorageBackend<User>,
     User: UserDetail,
 {
-    pub bind_address: SocketAddr,
+    pub listener: TcpListener,
     pub logger: slog::Logger,
     pub options: OptionsHolder<Storage, User>,
     pub shutdown_topic: Arc<shutdown::Notifier>,
@@ -32,18 +33,17 @@ where
     Storage: StorageBackend<User> + 'static,
     User: UserDetail + 'static,
 {
-    // Starts listening, returning an error if the TCP address could not be bound to.
+    // Accepts connections on the control listener.
     pub async fn listen(self) -> std::result::Result<(), ServerError> {
         let Listener {
             logger,
-            bind_address,
+            listener,
             options,
             shutdown_topic,
             failed_logins,
             connection_helper,
             connection_helper_args,
         } = self;
-        let listener = TcpListener::bind(bind_address).await?;
         loop {
             let shutdown_listener = shutdown_topic.subscribe().await;
             match listener.accept().await {

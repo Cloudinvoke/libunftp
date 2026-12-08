@@ -5,7 +5,7 @@ pub mod common;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use common::{read_from_server, send_to_server, tcp_connect, tcp_pasv_connect};
+use common::{read_from_server, send_to_server, tcp_pasv_connect};
 use tokio::io::AsyncWriteExt;
 
 fn parse_pasv(line: &str) -> Result<SocketAddr, &'static str> {
@@ -50,9 +50,9 @@ async fn read_data_from_server(stream: &tokio::net::TcpStream) -> Vec<u8> {
 
 #[tokio::test(flavor = "current_thread")]
 async fn test_appe_to_existing_file() {
-    common::initialize().await;
+    let server = common::TestServer::start().await;
 
-    let stream = tcp_connect().await.unwrap();
+    let stream = server.connect().await;
     let mut buffer = vec![0_u8; 1024];
     let filename = unique_filename("appe_existing");
 
@@ -105,15 +105,13 @@ async fn test_appe_to_existing_file() {
 
     assert_eq!(content, b"Hello World");
     assert_eq!(read_from_server(&mut buffer, &stream).await, "226 Successfully sent\r\n");
-
-    common::finalize().await;
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn test_appe_to_new_file() {
-    common::initialize().await;
+    let server = common::TestServer::start().await;
 
-    let stream = tcp_connect().await.unwrap();
+    let stream = server.connect().await;
     let mut buffer = vec![0_u8; 1024];
     let filename = unique_filename("appe_new");
 
@@ -150,6 +148,4 @@ async fn test_appe_to_new_file() {
 
     assert_eq!(content, b"New content");
     assert_eq!(read_from_server(&mut buffer, &stream).await, "226 Successfully sent\r\n");
-
-    common::finalize().await;
 }

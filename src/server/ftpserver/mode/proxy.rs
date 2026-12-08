@@ -14,8 +14,6 @@ where
     User: UserDetail + 'static,
 {
     pub async fn listen_proxy_protocol(mut self) -> std::result::Result<(), ServerError> {
-        let listener = tokio::net::TcpListener::bind(self.bind_address).await?;
-
         // all sessions use this callback to request for a passive listening port.
         let (switchboard_msg_tx, mut switchboard_msg_rx): (SwitchboardSender<Storage, User>, SwitchboardReceiver<Storage, User>) = channel(1);
         // channel for handling proxy protocol headers
@@ -27,7 +25,7 @@ where
             // - channel messages originating from PASV, to handle the passive listening port
 
             tokio::select! {
-                Ok((tcp_stream, _socket_addr)) = listener.accept() => {
+                Ok((tcp_stream, _socket_addr)) = self.listener.accept() => {
                     let socket_addr = tcp_stream.peer_addr();
                     slog::info!(self.logger, "Incoming proxy connection from {:?}", socket_addr);
                     spawn_proxy_header_parsing(self.logger.clone(), tcp_stream, proxy_msg_tx.clone());

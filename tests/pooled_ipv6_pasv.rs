@@ -7,8 +7,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use unftp_sbe_fs::Filesystem;
 
-const PORT: u16 = 2184;
-const IPV6_PASSIVE_PORTS: std::ops::RangeInclusive<u16> = 2190..=2190;
+const IPV6_PASSIVE_PORTS: std::ops::RangeInclusive<u16> = 2200..=2201;
 
 struct TempDir(PathBuf);
 
@@ -24,15 +23,6 @@ impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
-}
-
-/// Returns true when the host can bind and reach the IPv6 loopback address.
-async fn ipv6_loopback_supported() -> bool {
-    let Ok(listener) = TcpListener::bind(format!("[::1]:{PORT}")).await else {
-        return false;
-    };
-    drop(listener);
-    true
 }
 
 /// Sends a command and returns the reply, which is one line
@@ -52,36 +42,30 @@ async fn reply(stream: &mut BufReader<TcpStream>) -> String {
 
 #[tokio::test(flavor = "current_thread")]
 async fn pasv_over_ipv6_control_connection_gets_an_error_reply_in_pooled_mode() {
-    if !ipv6_loopback_supported().await {
+    let Ok(listener) = TcpListener::bind("[::1]:0").await else {
         return;
-    }
+    };
+    let control_addr = listener.local_addr().unwrap();
 
     let root = TempDir::new();
     let root_path = root.0.clone();
 
-    let server = tokio::spawn(async move {
+    let mut server = tokio::spawn(async move {
         let server = ServerBuilder::new(Box::new(move || Filesystem::new(root_path.clone()).unwrap()))
             .greeting("Welcome test")
             .passive_ports(IPV6_PASSIVE_PORTS)
             .pooled_listener_mode()
             .build()
             .unwrap();
-        server.listen(format!("[::1]:{PORT}")).await.unwrap();
+        server.listen_with_listener(listener).await.unwrap();
     });
 
-    let mut stream = None;
-    for _ in 0..50 {
-        if let Ok(s) = TcpStream::connect(("::1", PORT)).await {
-            stream = Some(s);
-            break;
-        }
-        if server.is_finished() {
-            panic!("server task failed before accepting connections: {:?}", server.await);
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    let mut stream = BufReader::new(stream.expect("server did not start within five seconds"));
-    assert_eq!(reply(&mut stream).await, "220 Welcome test\r\n");
+    let mut stream = BufReader::new(TcpStream::connect(control_addr).await.unwrap());
+    let greeting = tokio::select! {
+        greeting = reply(&mut stream) => greeting,
+        result = &mut server => panic!("server exited before greeting: {result:?}"),
+    };
+    assert_eq!(greeting, "220 Welcome test\r\n");
 
     let r = command(&mut stream, "USER anonymous").await;
     assert!(r.starts_with("331"), "unexpected USER reply: {r:?}");
@@ -93,9 +77,7 @@ async fn pasv_over_ipv6_control_connection_gets_an_error_reply_in_pooled_mode() 
     assert!(r.starts_with("425"), "expected 425 for PASV over IPv6, got {r:?}");
 
     // The listener must survive the PASV request: a panic here would take it down with it.
-    let second = TcpStream::connect(("::1", PORT)).await;
-    assert!(
-        second.is_ok(),
-        "expected the server to still accept connections after PASV over IPv6: {second:?}"
-    );
+    let second = TcpStream::connect(control_addr).await.expect("listener stopped accepting after PASV over IPv6");
+    let mut second = BufReader::new(second);
+    assert_eq!(reply(&mut second).await, "220 Welcome test\r\n");
 }

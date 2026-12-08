@@ -4,14 +4,14 @@ pub mod common;
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
-use common::{read_from_server, send_to_server, tcp_connect, tcp_pasv_connect};
+use common::{read_from_server, send_to_server, tcp_pasv_connect};
 use tokio::io::AsyncReadExt;
 
 #[tokio::test(flavor = "current_thread")]
 async fn test_list_directory_with_spaces() {
-    common::initialize().await;
+    let server = common::TestServer::start().await;
 
-    let stream = tcp_connect().await.unwrap();
+    let stream = server.connect().await;
     let mut buffer = vec![0_u8; 1024];
 
     assert_eq!(read_from_server(&mut buffer, &stream).await, "220 Welcome test\r\n");
@@ -94,8 +94,6 @@ async fn test_list_directory_with_spaces() {
     assert!(read_from_server(&mut buffer, &stream).await.starts_with("250 "));
     send_to_server(&format!("RMD {root}\r\n"), &stream).await;
     assert!(read_from_server(&mut buffer, &stream).await.starts_with("250 "));
-
-    common::finalize().await;
 }
 
 fn parse_pasv(line: &str) -> Result<SocketAddr, &'static str> {
