@@ -1,6 +1,6 @@
 [package]
 name = "unftp-auth-jsonfile"
-version = "0.4.1"
+version = "0.4.2"
 description = "An authentication back-end for libunftp that authenticates against credentials in JSON format"
 authors = [
     "Agoston Horvath <ahorvath@bol.com>",
@@ -37,7 +37,7 @@ flate2 = "1.1.11"
 libunftp.workspace = true
 pretty_env_logger = "0.6.0"
 tokio = { workspace = true, features = ["macros", "rt"] }
-unftp-sbe-fs = { version = "0.4.1", path = "../unftp-sbe-fs" }
+unftp-sbe-fs = { version = "0.4.2", path = "../unftp-sbe-fs" }
 
 [lints]
 workspace = true

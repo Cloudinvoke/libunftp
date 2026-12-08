@@ -134,7 +134,7 @@ add. Here we choose the [file system back-end](https://crates.io/crates/unftp-sb
 ```toml
 [dependencies]
 libunftp = "0.26.0"
-unftp-sbe-fs = "0.4.1"
+unftp-sbe-fs = "0.4.2"
 tokio = { version = "1", features = ["full"] }
 ```
 

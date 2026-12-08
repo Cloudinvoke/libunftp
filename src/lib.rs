@@ -18,7 +18,7 @@
 //! ```toml
 //! [dependencies]
 //! libunftp = "0.26.0"
-//! unftp-sbe-fs = "0.4.1"
+//! unftp-sbe-fs = "0.4.2"
 //! tokio = { version = "1", features = ["full"] }
 //! ```
 //! Now you're ready to develop your server! Add the following to src/main.rs:

@@ -2,10 +2,17 @@
 
 ### Unreleased
 
-- unftp-auth-jsonfile: [#636](https://github.com/Cloudinvoke/libunftp/pull/636) Match `allowed_ip_ranges` for an IPv4 client
+### unftp-sbe-fs 0.4.2
+
+- [#612](https://github.com/Cloudinvoke/libunftp/pull/612) Stop reading a filesystem listing when its client disconnects without panicking.
+- Update compatible dependencies and integration tests to use OS-assigned control ports.
+
+### unftp-auth-jsonfile 0.4.2
+
+- [#636](https://github.com/Cloudinvoke/libunftp/pull/636) Match `allowed_ip_ranges` for an IPv4 client
   of a dual-stack listener (`[::]`), whose address arrives IPv4-mapped (`::ffff:a.b.c.d`). It was refused with
   `IpDisallowed`.
-- unftp-sbe-fs: [#612](https://github.com/Cloudinvoke/libunftp/pull/612) Stop reading a filesystem listing when its client disconnects without panicking.
+- Update compatible dependencies.
 
 ### libunftp 0.26.0
 
