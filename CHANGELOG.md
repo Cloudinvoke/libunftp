@@ -2,6 +2,9 @@
 
 ### Unreleased
 
+- [#600](https://github.com/Cloudinvoke/libunftp/issues/600) On Windows, don't set `SO_REUSEADDR` on passive
+  data ports in legacy passive mode. There it let two sessions listen on the same port, so a data connection could
+  reach the wrong session or be reset.
 - unftp-auth-jsonfile: [#620](https://github.com/Cloudinvoke/libunftp/issues/620) Match `allowed_ip_ranges` for an IPv4 client
   of a dual-stack listener (`[::]`), whose address arrives IPv4-mapped (`::ffff:a.b.c.d`). It was refused with
   `IpDisallowed`.

@@ -53,6 +53,10 @@ pub(crate) fn try_port_range(local_addr: SocketAddr, passive_ports: RangeInclusi
             std::net::IpAddr::V4(_) => TcpSocket::new_v4()?,
             std::net::IpAddr::V6(_) => TcpSocket::new_v6()?,
         };
+        // Lets the port be bound again while an earlier connection on it is in TIME_WAIT (#526). On
+        // Windows it would also let it be bound while another session is listening on it, and
+        // Windows allows a bind over TIME_WAIT without it.
+        #[cfg(not(windows))]
         s.set_reuseaddr(true)?;
         if s.bind(std::net::SocketAddr::new(ip, port as u16)).is_ok() {
             socket = Ok(s);
@@ -172,5 +176,41 @@ where
         Ok(Ok(reply)) => Ok(reply),
         Ok(Err(_)) => Ok(Reply::new(ReplyCode::CantOpenDataConnection, "Could not allocate passive port")),
         Err(_) => Ok(Reply::new(ReplyCode::CantOpenDataConnection, "Internal error: Channel closed")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::try_port_range;
+    use std::net::{Ipv4Addr, SocketAddr};
+    use tokio::{io::AsyncReadExt, net::TcpStream};
+
+    // Two sessions must never get the same passive port: the second listener would take or reset
+    // the first session's data connection.
+    #[tokio::test]
+    async fn a_listening_passive_port_is_not_handed_out_again() {
+        let local_addr = SocketAddr::from((Ipv4Addr::LOCALHOST, 21));
+        let first = try_port_range(local_addr, 1024..=65535).unwrap();
+        let port = first.local_addr().unwrap().port();
+        let _listener = first.listen(1).unwrap();
+
+        assert!(try_port_range(local_addr, port..=port).is_err());
+    }
+
+    // A session's passive port closes its data connection first, which leaves the port in
+    // TIME_WAIT. The next session must still be able to get it (#526).
+    #[tokio::test]
+    async fn a_passive_port_in_time_wait_is_handed_out_again() {
+        let local_addr = SocketAddr::from((Ipv4Addr::LOCALHOST, 21));
+        let listener = try_port_range(local_addr, 1024..=65535).unwrap().listen(1).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mut client = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await.unwrap();
+        let (server_side, _) = listener.accept().await.unwrap();
+        drop(server_side);
+        assert_eq!(client.read(&mut [0; 1]).await.unwrap(), 0);
+        drop(client);
+        drop(listener);
+
+        assert!(try_port_range(local_addr, port..=port).is_ok());
     }
 }
