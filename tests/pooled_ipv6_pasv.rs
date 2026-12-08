@@ -7,6 +7,9 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use unftp_sbe_fs::Filesystem;
 
+// Pooled mode binds its own passive listeners from a configured range; it
+// cannot take prebound passive sockets. Keep this fixed range small and
+// separate from the dual-stack test's range.
 const IPV6_PASSIVE_PORTS: std::ops::RangeInclusive<u16> = 2200..=2201;
 
 struct TempDir(PathBuf);
