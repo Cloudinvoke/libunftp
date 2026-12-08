@@ -29,6 +29,8 @@ impl Drop for TempDir {
 }
 
 /// Returns true when binding `[::]` accepts IPv4 connections by default.
+/// Windows, BSDs, and Linux hosts with `net.ipv6.bindv6only=1` create
+/// IPv6-only sockets, and IPv6-disabled hosts cannot bind `[::]` at all.
 async fn dual_stack_supported() -> bool {
     let Ok(listener) = TcpListener::bind("[::]:0").await else {
         return false;
@@ -57,11 +59,6 @@ async fn reply(stream: &mut BufReader<TcpStream>) -> String {
 
 /// Starts a dual-stack server on `port` and connects to it over IPv4, logging in as anonymous.
 async fn connect_ipv4_client(port: u16, pooled: bool) -> (TempDir, BufReader<TcpStream>) {
-    assert!(
-        dual_stack_supported().await,
-        "this test requires a dual-stack [::] listener that accepts IPv4 connections"
-    );
-
     let root = TempDir::new();
     let root_path = root.0.clone();
 
@@ -96,6 +93,10 @@ async fn connect_ipv4_client(port: u16, pooled: bool) -> (TempDir, BufReader<Tcp
 
 #[tokio::test(flavor = "current_thread")]
 async fn legacy_passive_mode_works_for_an_ipv4_client_of_a_dual_stack_listener() {
+    if !dual_stack_supported().await {
+        return;
+    }
+
     let (_root, mut stream) = connect_ipv4_client(LEGACY_PORT, false).await;
 
     let r = command(&mut stream, "PASV").await;
@@ -104,6 +105,10 @@ async fn legacy_passive_mode_works_for_an_ipv4_client_of_a_dual_stack_listener()
 
 #[tokio::test(flavor = "current_thread")]
 async fn pooled_passive_mode_works_for_an_ipv4_client_of_a_dual_stack_listener() {
+    if !dual_stack_supported().await {
+        return;
+    }
+
     let (_root, mut stream) = connect_ipv4_client(POOLED_PORT, true).await;
 
     let r = command(&mut stream, "PASV").await;
