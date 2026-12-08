@@ -14,10 +14,7 @@ use crate::{
     },
     storage::StorageBackend,
 };
-use std::{
-    net::{IpAddr, SocketAddr},
-    sync::Arc,
-};
+use std::{net::IpAddr, sync::Arc};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::oneshot;
 
@@ -27,7 +24,7 @@ where
     Storage: StorageBackend<User>,
     User: UserDetail,
 {
-    pub bind_address: SocketAddr,
+    pub listener: tokio::net::TcpListener,
     pub logger: slog::Logger,
     #[cfg_attr(not(feature = "proxy_protocol"), allow(dead_code))]
     pub external_control_port: Option<u16>,

@@ -55,10 +55,10 @@ where
     User: UserDetail + 'static,
 {
     pub async fn listen_pooled(mut self) -> std::result::Result<(), ServerError> {
-        let control_listener = tokio::net::TcpListener::bind(self.bind_address).await?;
+        let control_addr = self.listener.local_addr()?;
 
         let mut passive_listeners: Vec<tokio::net::TcpListener> = Vec::new();
-        let listener_ip = control_listener.local_addr()?.ip();
+        let listener_ip = control_addr.ip();
 
         for port in self.options.passive_ports.clone() {
             let addr = SocketAddr::new(listener_ip, port);
@@ -75,10 +75,10 @@ where
 
         loop {
             tokio::select! {
-                Ok((tcp_stream, socket_addr)) = control_listener.accept() => {
+                Ok((tcp_stream, socket_addr)) = self.listener.accept() => {
                     slog::info!(self.logger, "Incoming control connection from {:?}", socket_addr);
                     let params: controlchan::LoopConfig<Storage,User> = (&self.options).into();
-                    let destination = tcp_stream.local_addr().unwrap_or(self.bind_address);
+                    let destination = tcp_stream.local_addr().unwrap_or(control_addr);
                     let conn = SocketAddrPair { source: socket_addr, destination };
                     let result = controlchan::spawn_loop::<Storage,User>(params, tcp_stream, Some(conn), Some(switchboard_msg_tx.clone()), self.shutdown_topic.subscribe().await, self.failed_logins.clone()).await;
                     if let Err(e) = result {
