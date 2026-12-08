@@ -7,7 +7,8 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use unftp_sbe_fs::Filesystem;
 
-const PORT: u16 = 2183;
+const PORT: u16 = 2184;
+const IPV6_PASSIVE_PORTS: std::ops::RangeInclusive<u16> = 2190..=2190;
 
 struct TempDir(PathBuf);
 
@@ -58,15 +59,14 @@ async fn pasv_over_ipv6_control_connection_gets_an_error_reply_in_pooled_mode() 
     let root = TempDir::new();
     let root_path = root.0.clone();
 
-    tokio::spawn(async move {
-        ServerBuilder::new(Box::new(move || Filesystem::new(root_path.clone()).unwrap()))
+    let server = tokio::spawn(async move {
+        let server = ServerBuilder::new(Box::new(move || Filesystem::new(root_path.clone()).unwrap()))
             .greeting("Welcome test")
+            .passive_ports(IPV6_PASSIVE_PORTS)
             .pooled_listener_mode()
             .build()
-            .unwrap()
-            .listen(format!("[::1]:{PORT}"))
-            .await
             .unwrap();
+        server.listen(format!("[::1]:{PORT}")).await.unwrap();
     });
 
     let mut stream = None;
@@ -75,9 +75,12 @@ async fn pasv_over_ipv6_control_connection_gets_an_error_reply_in_pooled_mode() 
             stream = Some(s);
             break;
         }
+        if server.is_finished() {
+            panic!("server task failed before accepting connections: {:?}", server.await);
+        }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    let mut stream = BufReader::new(stream.expect("server did not start"));
+    let mut stream = BufReader::new(stream.expect("server did not start within five seconds"));
     assert_eq!(reply(&mut stream).await, "220 Welcome test\r\n");
 
     let r = command(&mut stream, "USER anonymous").await;
