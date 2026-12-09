@@ -42,6 +42,9 @@ use tokio_rustls::TlsAcceptor;
 /// with `522`.
 const DATA_TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 
+// RFC 4217 §10.2 uses 522 for data-channel TLS negotiation failures.
+const TLS_NEGOTIATION_FAILED: ReplyCode = ReplyCode::UnsupportedNetworkProtocol;
+
 /// Snapshot of the control session's TLS state needed to validate a single data connection.
 #[derive(Debug)]
 pub(super) struct DataTlsPolicy {
@@ -211,11 +214,11 @@ pub(super) async fn report_tls_error(logger: &slog::Logger, tx: &Sender<ControlC
     // RFC 4217 §10.2: if the server rejects or fails TLS negotiation on the data connection,
     // close the data port and follow `150` with a `522` reply.
     let reply = match err {
-        DataTlsError::SessionReuseRequired => Reply::new(ReplyCode::TLS_NEGOTIATION_FAILED, "TLS session reuse required on data connection"),
-        DataTlsError::ClientCertMismatch => Reply::new(ReplyCode::TLS_NEGOTIATION_FAILED, "TLS client certificate does not match control connection"),
+        DataTlsError::SessionReuseRequired => Reply::new(TLS_NEGOTIATION_FAILED, "TLS session reuse required on data connection"),
+        DataTlsError::ClientCertMismatch => Reply::new(TLS_NEGOTIATION_FAILED, "TLS client certificate does not match control connection"),
         DataTlsError::HandshakeFailed(io_err) => {
             slog::warn!(logger, "TLS handshake failed on data connection: {:?}", io_err);
-            Reply::new(ReplyCode::TLS_NEGOTIATION_FAILED, "TLS handshake failed on data connection")
+            Reply::new(TLS_NEGOTIATION_FAILED, "TLS handshake failed on data connection")
         }
     };
     if let Err(send_err) = tx.send(ControlChanMsg::CommandChannelReply(reply)).await {

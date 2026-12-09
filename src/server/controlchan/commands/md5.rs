@@ -67,7 +67,7 @@ where
             match storage.md5((*user).as_ref().unwrap(), &path).await {
                 Ok(md5) => {
                     if let Err(err) = tx_success
-                        .send(ControlChanMsg::CommandChannelReply(Reply::new_with_string(
+                        .send(ControlChanMsg::CommandChannelReply(Reply::new(
                             ReplyCode::FileStatus,
                             format!("{}    {}", md5, path.as_path().display()),
                         )))

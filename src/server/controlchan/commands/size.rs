@@ -66,10 +66,7 @@ where
                     let file_len = metadata.len();
                     slog::info!(logger, "SIZE: Successful size command for file {:?}: (size: {})", &path, file_len);
                     if let Err(err) = tx
-                        .send(ControlChanMsg::CommandChannelReply(Reply::new_with_string(
-                            ReplyCode::FileStatus,
-                            file_len.to_string(),
-                        )))
+                        .send(ControlChanMsg::CommandChannelReply(Reply::new(ReplyCode::FileStatus, file_len.to_string())))
                         .await
                     {
                         slog::warn!(logger, "SIZE: Could not send internal message to notify of SIZE success: {}", err);

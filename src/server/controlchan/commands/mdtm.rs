@@ -67,7 +67,7 @@ where
                     if let Some(mtime) = modification_time {
                         slog::info!(logger, "MDTM: Successfully fetched modification time for path {:?}", path);
                         if let Err(err) = tx_success
-                            .send(ControlChanMsg::CommandChannelReply(Reply::new_with_string(
+                            .send(ControlChanMsg::CommandChannelReply(Reply::new(
                                 ReplyCode::FileStatus,
                                 DateTime::<Utc>::from(mtime).format(RFC3659_TIME).to_string(),
                             )))

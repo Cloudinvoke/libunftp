@@ -134,6 +134,22 @@ async fn python_commands() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[ignore = "requires Python 3 with ftplib"]
+async fn python_empty_greeting() {
+    let server = TestServer::start_with(|builder| builder.greeting("")).await;
+    let script = r#"
+import ftplib
+import sys
+
+with ftplib.FTP() as ftp:
+    assert ftp.connect('127.0.0.1', int(sys.argv[1]), timeout=10) == '220 '
+    assert ftp.login().startswith('230 ')
+    assert ftp.sendcmd('NOOP').startswith('200 ')
+"#;
+    run("python3", &["-I", "-c", script, &server.addr.port().to_string()]).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 #[ignore = "requires lftp with TLS support"]
 async fn lftp_transfers() {
     for flags in [TlsFlags::V1_2, TlsFlags::V1_3, TlsFlags::default()] {

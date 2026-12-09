@@ -16,6 +16,7 @@ use crate::{
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use std::sync::Arc;
+use unftp_core::controlchan::ReplyLine;
 
 #[derive(Debug)]
 pub struct Mlst {
@@ -47,16 +48,15 @@ where
         let metadata = match storage.metadata((*user).as_ref().unwrap(), &path).await {
             Ok(m) => m,
             Err(e) => {
-                return Ok(Reply::CodeAndMsg {
-                    code: ReplyCode::FileError,
-                    msg: e.to_string(),
-                });
+                return Ok(Reply::new(ReplyCode::FileError, e.to_string()));
             }
         };
 
         let facts_str = format_facts(&metadata);
-        let response = format!(" {} {}", facts_str, path.display());
-        Ok(Reply::new_multiline(ReplyCode::FileActionOkay, vec![" Listing", &response, "End"]))
+        let Ok(response) = ReplyLine::new(format!(" {} {}", facts_str, path.display())) else {
+            return Ok(Reply::new(ReplyCode::FileError, "Path cannot be represented on one MLST reply line"));
+        };
+        Ok(Reply::new_multiline(ReplyCode::FileActionOkay, [" Listing", response.as_str(), "End"]))
     }
 }
 

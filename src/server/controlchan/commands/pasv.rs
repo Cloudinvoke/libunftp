@@ -81,11 +81,11 @@ pub async fn make_pasv_reply(logger: &slog::Logger, passive_host: PassiveHost, c
                 Err(e) => {
                     slog::warn!(logger, "make_pasv_reply: Could not look up host for pasv reply: {}", e);
 
-                    return Reply::new_with_string(ReplyCode::CantOpenDataConnection, format!("Could not resolve DNS address '{}'", dns_name));
+                    return Reply::new(ReplyCode::CantOpenDataConnection, format!("Could not resolve DNS address '{}'", dns_name));
                 }
                 Ok(mut ip_iter) => loop {
                     match ip_iter.next() {
-                        None => return Reply::new_with_string(ReplyCode::CantOpenDataConnection, format!("Could not resolve DNS address '{}'", dns_name)),
+                        None => return Reply::new(ReplyCode::CantOpenDataConnection, format!("Could not resolve DNS address '{}'", dns_name)),
                         Some(std::net::SocketAddr::V4(ip)) => break ip.ip().octets(),
                         Some(std::net::SocketAddr::V6(_)) => continue,
                     }
@@ -94,7 +94,7 @@ pub async fn make_pasv_reply(logger: &slog::Logger, passive_host: PassiveHost, c
         }
     };
     slog::info!(logger, "Listening on passive port {}:{}", conn_ip, port);
-    Reply::new_with_string(
+    Reply::new(
         ReplyCode::EnteringPassiveMode,
         format!("Entering Passive Mode ({},{},{},{},{},{})", octets[0], octets[1], octets[2], octets[3], p1, p2),
     )

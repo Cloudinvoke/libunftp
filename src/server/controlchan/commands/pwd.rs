@@ -37,6 +37,6 @@ where
         #[cfg(windows)]
         let result = result.replace(std::path::MAIN_SEPARATOR, "/");
 
-        Ok(Reply::new_with_string(ReplyCode::DirCreated, result))
+        Ok(Reply::new(ReplyCode::DirCreated, result))
     }
 }

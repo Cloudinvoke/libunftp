@@ -59,5 +59,5 @@ where
 }
 
 pub fn make_epsv_reply(port: u16) -> Reply {
-    Reply::new_with_string(ReplyCode::EnteringExtendedPassiveMode, format!("Entering Extended Passive Mode (|||{}|)", port))
+    Reply::new(ReplyCode::EnteringExtendedPassiveMode, format!("Entering Extended Passive Mode (|||{}|)", port))
 }

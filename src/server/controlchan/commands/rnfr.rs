@@ -53,7 +53,7 @@ where
                 Ok(_) => {
                     session.rename_from = Some(path);
                     if let Err(err) = tx_success
-                        .send(ControlChanMsg::CommandChannelReply(Reply::new_with_string(
+                        .send(ControlChanMsg::CommandChannelReply(Reply::new(
                             ReplyCode::FileActionPending,
                             "Tell me, what would you like the new name to be?".to_string(),
                         )))

@@ -221,15 +221,6 @@ mod tests {
         }
     }
 
-    impl Reply {
-        fn matches_code(&self, code: ReplyCode) -> bool {
-            match self {
-                Reply::None => false,
-                Reply::CodeAndMsg { code: c, .. } | Reply::MultiLine { code: c, .. } => c == &code,
-            }
-        }
-    }
-
     impl<Storage, User> super::CommandContext<Storage, User>
     where
         Storage: StorageBackend<User> + 'static,
@@ -286,7 +277,10 @@ mod tests {
             Arc::new(DefaultUserDetailProvider {}),
         );
         let reply = user_cmd.handle(ctx).await.unwrap();
-        assert_eq!(reply.matches_code(test.expected_reply), true, "Reply code must match");
+        assert!(
+            matches!(reply, Reply::CodeAndMsg { code, .. } | Reply::MultiLine { code, .. } if code == test.expected_reply),
+            "Reply code must match"
+        );
         assert_eq!(session_arc.lock().await.state, test.expected_state, "Next state must match");
     }
 
