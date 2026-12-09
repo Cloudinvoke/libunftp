@@ -63,26 +63,22 @@ impl Encoder<Reply> for FtpCodec {
                 return Ok(());
             }
             Reply::CodeAndMsg { code, msg } => {
-                if msg.is_empty() {
-                    writeln!(buffer, "{}\r", code as u32)?;
-                } else {
-                    writeln!(buffer, "{} {}\r", code as u32, msg)?;
-                }
+                writeln!(buffer, "{} {}\r", code as u32, msg)?;
             }
-            Reply::MultiLine { code, mut lines } => {
-                // Get the last line since it needs to be preceded by the response code.
-                let last_line = lines.pop().unwrap_or_default();
-
-                // Lines starting with a digit should be indented
-                for it in lines.iter_mut() {
-                    if it.chars().next().is_some_and(|c| c.is_ascii_digit()) {
-                        it.insert(0, ' ');
+            Reply::MultiLine { code, lines } => {
+                if let Some((last, [first, rest @ ..])) = lines.split_last() {
+                    let code = code as u32;
+                    write!(buffer, "{code}-")?;
+                    for line in std::iter::once(first).chain(rest) {
+                        if line.as_str().as_bytes().first().is_some_and(u8::is_ascii_digit) {
+                            buffer.push(b' ');
+                        }
+                        write!(buffer, "{line}\r\n")?;
                     }
-                }
-                if lines.is_empty() {
-                    writeln!(buffer, "{} {}\r", code as u32, last_line)?;
+                    write!(buffer, "{code} {last}\r\n")?;
                 } else {
-                    write!(buffer, "{}-{}\r\n{} {}\r\n", code as u32, lines.join("\r\n"), code as u32, last_line)?;
+                    let message = lines.first().map_or("", |line| line.as_str());
+                    write!(buffer, "{} {message}\r\n", code as u32)?;
                 }
             }
         }
@@ -95,6 +91,35 @@ impl Encoder<Reply> for FtpCodec {
 mod tests {
     use super::super::ReplyCode;
     use super::*;
+
+    #[test]
+    fn encode_empty_reply_message_keeps_the_separator() {
+        let mut codec = FtpCodec::new();
+        let mut buf = BytesMut::new();
+        codec.encode(Reply::new(ReplyCode::SystemStatus, ""), &mut buf).unwrap();
+
+        assert_eq!(buf, &b"211 \r\n"[..]);
+    }
+
+    #[test]
+    fn encode_reply_escapes_line_breaks_in_message_text() {
+        let mut codec = FtpCodec::new();
+        let mut buf = BytesMut::new();
+        let reply = Reply::new(ReplyCode::CommandOkay, "Résumé\r\nsaved");
+        codec.encode(reply, &mut buf).unwrap();
+
+        assert_eq!(buf, "200 Résumé\\r\\nsaved\r\n".as_bytes());
+    }
+
+    #[test]
+    fn encode_multiline_reply_escapes_line_breaks_within_an_item() {
+        let mut codec = FtpCodec::new();
+        let mut buf = BytesMut::new();
+        let reply = Reply::new_multiline(ReplyCode::HelpMessage, ["Usage", "one\rtwo\nthree\r\nfour", "End"]);
+        codec.encode(reply, &mut buf).unwrap();
+
+        assert_eq!(buf, &b"214-Usage\r\none\\rtwo\\nthree\\r\\nfour\r\n214 End\r\n"[..]);
+    }
 
     #[test]
     fn encode_multiline_reply_with_blank_line_does_not_panic() {

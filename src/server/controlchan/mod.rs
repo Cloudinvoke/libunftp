@@ -4,7 +4,6 @@ pub mod command;
 
 pub(crate) mod event;
 pub(crate) mod handler;
-pub(crate) mod reply;
 
 pub(super) mod commands;
 
@@ -25,4 +24,4 @@ pub(crate) use control_loop::{Config as LoopConfig, spawn as spawn_loop};
 pub(crate) use error::{ControlChanError, ControlChanErrorKind};
 pub(crate) use event::Event;
 pub(crate) use middleware::ControlChanMiddleware;
-pub(crate) use reply::{Reply, ReplyCode};
+pub(crate) use unftp_core::controlchan::{Reply, ReplyCode};

@@ -39,7 +39,7 @@ where
                         slog::warn!(logger, "STOU: could not send Stor command over data channel. {}", err);
                     }
                 });
-                Ok(Reply::new_with_string(ReplyCode::FileStatusOkay, filename.to_string_lossy().to_string()))
+                Ok(Reply::new(ReplyCode::FileStatusOkay, filename.to_string_lossy()))
             }
             None => {
                 slog::warn!(logger, "STOU: no data connection established for STOU file {:?}", path);

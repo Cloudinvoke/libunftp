@@ -111,7 +111,11 @@ where
     let port = listener.local_addr()?.port();
 
     let reply = cmd.build_reply(&args, port).await?;
-    if reply.is_positive() {
+    let can_accept_connection = match &reply {
+        Reply::None => true,
+        Reply::CodeAndMsg { code, .. } | Reply::MultiLine { code, .. } => (200..=399).contains(&(*code as u32)),
+    };
+    if can_accept_connection {
         setup_inter_loop_comms(args.session.clone(), args.tx_control_chan.clone()).await;
         let control_ip = args.session.lock().await.client_addr().ip();
         // Open the data connection in a new task and process it.

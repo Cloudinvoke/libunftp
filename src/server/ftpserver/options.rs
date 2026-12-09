@@ -1,12 +1,8 @@
 //! Contains code pertaining to the setup options that can be given to the [`ServerBuilder`](crate::ServerBuilder)
 
-use crate::auth::UserDetail;
-pub use crate::server::controlchan::reply::{Reply, ReplyCode};
-use crate::storage::{Metadata, StorageBackend};
 use async_trait::async_trait;
 use bitflags::bitflags;
 use std::ops::RangeInclusive;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use std::{
@@ -16,6 +12,8 @@ use std::{
     net::{IpAddr, Ipv4Addr},
 };
 use tokio::net::TcpSocket;
+pub use unftp_core::controlchan::{InvalidReplyLine, Reply, ReplyCode, ReplyLine};
+pub use unftp_core::site::{SiteCommandContext, SiteCommandHandler};
 
 // Once we're sure about the types of these I think its good to expose it to the API user so that
 // he/she can see what our server defaults are.
@@ -238,150 +236,6 @@ pub enum SiteMd5 {
     Accounts,
     /// Disabled
     None, // would be nice to have a per-user setting also.
-}
-
-/// Context passed to a custom [`SiteCommandHandler`]. Custom SITE commands are dispatched only
-/// after the client has authenticated successfully.
-///
-/// The context is a snapshot of the session taken when the command is dispatched. It is
-/// `#[non_exhaustive]` so that fields can be added without breaking handlers; outside libunftp,
-/// build one with [`SiteCommandContext::new`].
-#[non_exhaustive]
-pub struct SiteCommandContext<Storage, User>
-where
-    Storage: StorageBackend<User> + 'static,
-    Storage::Metadata: Metadata,
-    User: UserDetail + 'static,
-{
-    /// The SITE subcommand name, normalised to uppercase, e.g. for `SITE FOO bar baz` this is `"FOO"`.
-    pub command: String,
-    /// The arguments provided after the SITE subcommand name, e.g. for `SITE FOO bar baz` this
-    /// will be `"bar baz"`.
-    pub arguments: String,
-    /// The username of the authenticated user.
-    pub username: Option<String>,
-    /// The storage back-end instance for the session.
-    pub storage: Arc<Storage>,
-    /// The authenticated user's details.
-    pub user: Arc<Option<User>>,
-    /// The logger associated with the session.
-    pub logger: slog::Logger,
-    /// The session's current working directory, as set by `CWD` and `CDUP`. Resolve relative paths
-    /// in [`arguments`](Self::arguments) against it, as the built-in commands do.
-    pub cwd: PathBuf,
-    /// The IP address of the client. In proxy protocol mode this is the client's address as
-    /// reported by the proxy, not the proxy's own address.
-    pub source_ip: IpAddr,
-    /// Identifies the session in log statements and in
-    /// [`EventMeta::trace_id`](crate::notification::EventMeta::trace_id).
-    pub trace_id: String,
-}
-
-impl<Storage, User> SiteCommandContext<Storage, User>
-where
-    Storage: StorageBackend<User> + 'static,
-    Storage::Metadata: Metadata,
-    User: UserDetail + 'static,
-{
-    /// Creates a context, for example to unit test a [`SiteCommandHandler`].
-    ///
-    /// The remaining fields describe a session with no authenticated user, a working directory of
-    /// `/`, an unspecified source IP address and an empty trace ID. Assign them directly to describe
-    /// a different session.
-    ///
-    /// # Parameters
-    ///
-    /// - `command`: the SITE subcommand name; it is normalised to uppercase.
-    /// - `arguments`: the text following the subcommand name.
-    /// - `storage`: the storage back-end the handler should use.
-    /// - `logger`: the logger the handler should use.
-    ///
-    /// # Example
-    ///
-    /// ```rust
-    /// use libunftp::options::SiteCommandContext;
-    /// use std::sync::Arc;
-    /// use unftp_core::auth::DefaultUser;
-    /// use unftp_sbe_fs::Filesystem;
-    ///
-    /// let storage = Arc::new(Filesystem::new(std::env::temp_dir()).unwrap());
-    /// let logger = slog::Logger::root(slog::Discard, slog::o!());
-    /// let mut ctx = SiteCommandContext::<Filesystem, DefaultUser>::new("send", "file.txt", storage, logger);
-    /// ctx.username = Some("alice".to_string());
-    /// ctx.cwd = "/orders".into();
-    /// assert_eq!(ctx.command, "SEND");
-    /// ```
-    pub fn new(command: impl Into<String>, arguments: impl Into<String>, storage: Arc<Storage>, logger: slog::Logger) -> Self {
-        SiteCommandContext {
-            command: command.into().to_ascii_uppercase(),
-            arguments: arguments.into(),
-            username: None,
-            storage,
-            user: Arc::new(None),
-            logger,
-            cwd: PathBuf::from("/"),
-            source_ip: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
-            trace_id: String::new(),
-        }
-    }
-}
-
-impl<Storage, User> std::fmt::Debug for SiteCommandContext<Storage, User>
-where
-    Storage: StorageBackend<User> + 'static,
-    Storage::Metadata: Metadata,
-    User: UserDetail + 'static,
-{
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        f.debug_struct("SiteCommandContext")
-            .field("command", &self.command)
-            .field("arguments", &self.arguments)
-            .field("username", &self.username)
-            .field("cwd", &self.cwd)
-            .field("source_ip", &self.source_ip)
-            .field("trace_id", &self.trace_id)
-            .finish_non_exhaustive()
-    }
-}
-
-/// Handler for a custom `SITE` subcommand registered via
-/// [`ServerBuilder::site_command`](crate::ServerBuilder::site_command).
-///
-/// Implement this trait to handle a custom `SITE` subcommand. The handler receives a
-/// [`SiteCommandContext`] and must return a [`Reply`].
-///
-/// # Example
-///
-/// ```rust
-/// use async_trait::async_trait;
-/// use libunftp::options::{Reply, ReplyCode, SiteCommandContext, SiteCommandHandler};
-/// use unftp_core::auth::UserDetail;
-/// use unftp_core::storage::{Metadata, StorageBackend};
-///
-/// #[derive(Debug)]
-/// struct EchoHandler;
-///
-/// #[async_trait]
-/// impl<Storage, User> SiteCommandHandler<Storage, User> for EchoHandler
-/// where
-///     Storage: StorageBackend<User> + 'static,
-///     Storage::Metadata: Metadata,
-///     User: UserDetail + 'static,
-/// {
-///     async fn handle(&self, ctx: &SiteCommandContext<Storage, User>) -> Reply {
-///         Reply::new(ReplyCode::CommandOkay, &ctx.arguments)
-///     }
-/// }
-/// ```
-#[async_trait]
-pub trait SiteCommandHandler<Storage, User>: Send + Sync + std::fmt::Debug
-where
-    Storage: StorageBackend<User> + 'static,
-    Storage::Metadata: Metadata,
-    User: UserDetail + 'static,
-{
-    /// Called when the client issues the `SITE <NAME> [arguments]` command.
-    async fn handle(&self, context: &SiteCommandContext<Storage, User>) -> Reply;
 }
 
 /// Tells how graceful shutdown should happen. An instance of this struct should be returned from

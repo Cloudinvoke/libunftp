@@ -1,0 +1,216 @@
+//! Allows implementation of custom FTP `SITE` subcommands in the unFTP ecosystem.
+//!
+//! [RFC 959 §4.1.3] defines `SITE` as the entry point for services specific to an FTP server.
+//! Use it to expose operations such as file checksums or handing a stored file to an application
+//! workflow. An application can implement its own handler or use a reusable extension crate.
+//! Both implement the same trait and register through libunftp's [`ServerBuilder::site_command`].
+//!
+//! If you publish a crate that implements SITE commands, prefix its name with `unftp-site-`,
+//! for example `unftp-site-hash`. This follows the [contribution guide] and makes SITE
+//! extensions easier to find on crates.io.
+//!
+//! This module is the shared interface between extensions and the server. An extension library can
+//! depend on `unftp-core` and use libunftp as a dev-dependency for server examples and integration
+//! tests. libunftp owns registration, authentication, FTPS policy, dispatch, and encoding replies on
+//! the FTP control connection.
+//!
+//! # Write and register a handler
+//!
+//! 1. Define the wire syntax, success reply, and error replies for your subcommand. A handler
+//!    receives the argument text as one string, so decide how to handle spaces, quoting, and
+//!    missing arguments. For a command that takes a single path, using the whole argument lets
+//!    clients send filenames containing spaces.
+//! 2. Implement the async [`SiteCommandHandler`] trait. An implementation generic over
+//!    [`StorageBackend`] and [`UserDetail`] can work across applications and backends. Use the
+//!    session's [`SiteCommandContext::storage`] and [`SiteCommandContext::user`] for storage
+//!    operations, resolving relative paths against [`SiteCommandContext::cwd`]. Apply any
+//!    permissions specific to the operation in the handler.
+//! 3. Return a [`Reply`] using a [`ReplyCode`](crate::controlchan::ReplyCode) such as `200` for success or `501` for invalid
+//!    arguments. Use [`Reply::new_multiline`] for multiple lines and pass one message per line.
+//!    The convenience constructors escape carriage returns and line feeds in reply text.
+//!    Use [`ReplyLine::new`](crate::controlchan::ReplyLine::new) if the handler should reject them.
+//! 4. Add the handler to the application's server builder. Register it as `VERSION` for the
+//!    following example using `.site_command("VERSION", VersionHandler)` before `.build()`.
+//!    If the application configures a user detail provider, register the handler after that call.
+//!    Registration names are case-insensitive and may contain ASCII letters, digits, hyphens,
+//!    and underscores. The builder rejects duplicates and reserves `MD5` for the built-in command.
+//!
+//! ```rust
+//! use async_trait::async_trait;
+//! use unftp_core::auth::UserDetail;
+//! use unftp_core::controlchan::{Reply, ReplyCode};
+//! use unftp_core::site::{SiteCommandContext, SiteCommandHandler};
+//! use unftp_core::storage::StorageBackend;
+//!
+//! #[derive(Debug)]
+//! struct VersionHandler;
+//!
+//! #[async_trait]
+//! impl<Storage, User> SiteCommandHandler<Storage, User> for VersionHandler
+//! where
+//!     Storage: StorageBackend<User> + 'static,
+//!     User: UserDetail + 'static,
+//! {
+//!     async fn handle(&self, ctx: &SiteCommandContext<Storage, User>) -> Reply {
+//!         if !ctx.arguments.is_empty() {
+//!             return Reply::new(ReplyCode::ParameterSyntaxError, "Usage: SITE VERSION");
+//!         }
+//!         Reply::new(ReplyCode::CommandOkay, env!("CARGO_PKG_VERSION"))
+//!     }
+//! }
+//! ```
+//!
+//! For unit tests, construct a context with [`SiteCommandContext::new`] and set the fields relevant
+//! to the case, including `user` when testing authenticated storage access. For an integration test,
+//! connect to the server, log in, send `SITE VERSION`, and assert the reply. Also test an invalid
+//! invocation, such as `SITE VERSION extra`. If the handler logs, give it an application logger at
+//! construction time and attach [`SiteCommandContext::trace_id`] to correlate records with libunftp.
+//!
+//! # Background and examples
+//!
+//! Martin Cowie introduced [custom SITE commands in libunftp (#571)] for a project that sends
+//! files received over FTP to Kafka. His [release discussion (#579)] describes the need to ship
+//! SITE extensions independently. His [extension documentation (#583)] introduced the
+//! `unftp-site-*` naming convention and lists [unftp-site-hash], an example of a reusable handler.
+//! His [working-directory issue (#591)] and [session context PR (#604)] explain why handlers get
+//! a snapshot of the current directory, client IP address, and trace ID.
+//!
+//! [RFC 959 §4.1.3]: https://www.rfc-editor.org/rfc/rfc959.html#section-4.1.3
+//! [`ServerBuilder::site_command`]: https://docs.rs/libunftp/latest/libunftp/struct.ServerBuilder.html#method.site_command
+//! [contribution guide]: https://github.com/Cloudinvoke/libunftp/blob/master/CONTRIBUTING.md#developing-your-own-authentication-or-storage-back-end-implementation
+//! [custom SITE commands in libunftp (#571)]: https://github.com/Cloudinvoke/libunftp/pull/571
+//! [release discussion (#579)]: https://github.com/Cloudinvoke/libunftp/issues/579
+//! [extension documentation (#583)]: https://github.com/Cloudinvoke/libunftp/pull/583
+//! [working-directory issue (#591)]: https://github.com/Cloudinvoke/libunftp/issues/591
+//! [session context PR (#604)]: https://github.com/Cloudinvoke/libunftp/pull/604
+//! [unftp-site-hash]: https://github.com/martin-cowie/unftp-site-hash
+
+use crate::{
+    auth::UserDetail,
+    controlchan::Reply,
+    storage::{Metadata, StorageBackend},
+};
+use async_trait::async_trait;
+use std::{
+    fmt::{self, Formatter},
+    net::{IpAddr, Ipv4Addr},
+    path::PathBuf,
+    sync::Arc,
+};
+
+/// Handler for a custom `SITE` subcommand registered via
+/// libunftp’s `ServerBuilder::site_command`.
+///
+/// Implement this trait to handle a custom `SITE` subcommand. The handler receives a
+/// [`SiteCommandContext`] and must return a [`Reply`].
+///
+/// See the [module guide](crate::site) for an implementation example and registration steps.
+#[async_trait]
+pub trait SiteCommandHandler<Storage, User>: Send + Sync + std::fmt::Debug
+where
+    Storage: StorageBackend<User> + 'static,
+    Storage::Metadata: Metadata,
+    User: UserDetail + 'static,
+{
+    /// Called when the client issues the `SITE <NAME> [arguments]` command.
+    async fn handle(&self, context: &SiteCommandContext<Storage, User>) -> Reply;
+}
+
+/// Context passed to a custom [`SiteCommandHandler`]. Custom SITE commands are dispatched only
+/// after the client has authenticated successfully.
+///
+/// The context is a snapshot of the session taken when the command is dispatched. It is
+/// `#[non_exhaustive]` so that fields can be added without breaking handlers; outside this crate,
+/// build one with [`SiteCommandContext::new`].
+#[non_exhaustive]
+pub struct SiteCommandContext<Storage, User>
+where
+    Storage: StorageBackend<User> + 'static,
+    Storage::Metadata: Metadata,
+    User: UserDetail + 'static,
+{
+    /// The SITE subcommand name, normalised to uppercase, e.g. for `SITE FOO bar baz` this is `"FOO"`.
+    pub command: String,
+    /// The arguments provided after the SITE subcommand name, e.g. for `SITE FOO bar baz` this
+    /// will be `"bar baz"`.
+    pub arguments: String,
+    /// The username of the authenticated user.
+    pub username: Option<String>,
+    /// The storage back-end instance for the session.
+    pub storage: Arc<Storage>,
+    /// The authenticated user's details.
+    pub user: Arc<Option<User>>,
+    /// The session's current working directory, as set by `CWD` and `CDUP`. Resolve relative paths
+    /// in [`arguments`](Self::arguments) against it, as the built-in commands do.
+    pub cwd: PathBuf,
+    /// The IP address of the client. In proxy protocol mode this is the client's address as
+    /// reported by the proxy, not the proxy's own address.
+    pub source_ip: IpAddr,
+    /// Identifies the session in libunftp logs and notification events.
+    pub trace_id: String,
+}
+
+impl<Storage, User> SiteCommandContext<Storage, User>
+where
+    Storage: StorageBackend<User> + 'static,
+    Storage::Metadata: Metadata,
+    User: UserDetail + 'static,
+{
+    /// Creates a context, for example to unit test a [`SiteCommandHandler`].
+    ///
+    /// The remaining fields describe a session with no authenticated user, a working directory of
+    /// `/`, an unspecified source IP address and an empty trace ID. Assign them directly to describe
+    /// a different session.
+    ///
+    /// # Parameters
+    ///
+    /// - `command`: the SITE subcommand name; it is normalised to uppercase.
+    /// - `arguments`: the text following the subcommand name.
+    /// - `storage`: the storage back-end the handler should use.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// use unftp_core::site::SiteCommandContext;
+    /// use std::sync::Arc;
+    /// use unftp_core::auth::DefaultUser;
+    /// use unftp_core::storage::StorageBackend;
+    ///
+    /// fn test_context<S: StorageBackend<DefaultUser> + 'static>(storage: Arc<S>) -> SiteCommandContext<S, DefaultUser> {
+    ///     let mut ctx = SiteCommandContext::new("send", "file.txt", storage);
+    ///     ctx.username = Some("alice".to_string());
+    ///     ctx.cwd = "/orders".into();
+    ///     ctx
+    /// }
+    /// ```
+    pub fn new(command: impl Into<String>, arguments: impl Into<String>, storage: Arc<Storage>) -> Self {
+        SiteCommandContext {
+            command: command.into().to_ascii_uppercase(),
+            arguments: arguments.into(),
+            username: None,
+            storage,
+            user: Arc::new(None),
+            cwd: PathBuf::from("/"),
+            source_ip: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+            trace_id: String::new(),
+        }
+    }
+}
+
+impl<Storage, User> std::fmt::Debug for SiteCommandContext<Storage, User>
+where
+    Storage: StorageBackend<User> + 'static,
+    Storage::Metadata: Metadata,
+    User: UserDetail + 'static,
+{
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SiteCommandContext")
+            .field("command", &self.command)
+            .field("arguments", &self.arguments)
+            .field("username", &self.username)
+            .field("cwd", &self.cwd)
+            .field("source_ip", &self.source_ip)
+            .field("trace_id", &self.trace_id)
+            .finish_non_exhaustive()
+    }
+}

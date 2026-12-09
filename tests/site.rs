@@ -54,7 +54,7 @@ where
     User: UserDetail + 'static,
 {
     async fn handle(&self, ctx: &SiteCommandContext<Storage, User>) -> Reply {
-        Reply::new(ReplyCode::CommandOkay, &ctx.cwd.to_string_lossy())
+        Reply::new(ReplyCode::CommandOkay, ctx.cwd.to_string_lossy())
     }
 }
 
@@ -69,7 +69,7 @@ where
     User: UserDetail + 'static,
 {
     async fn handle(&self, ctx: &SiteCommandContext<Storage, User>) -> Reply {
-        Reply::new(ReplyCode::CommandOkay, &format!("{} {}", ctx.source_ip, ctx.trace_id))
+        Reply::new(ReplyCode::CommandOkay, format!("{} {}", ctx.source_ip, ctx.trace_id))
     }
 }
 

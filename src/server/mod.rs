@@ -17,7 +17,7 @@ pub(crate) use chancomms::ControlChanMsg;
 pub(crate) use controlchan::ControlChanMiddleware;
 pub(crate) use controlchan::Event;
 pub(crate) use controlchan::command::Command;
-pub(crate) use controlchan::reply::{Reply, ReplyCode};
 pub(crate) use controlchan::{ControlChanError, ControlChanErrorKind};
+pub(crate) use controlchan::{Reply, ReplyCode};
 
 use session::{Session, SessionState};

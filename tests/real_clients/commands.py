@@ -26,6 +26,15 @@ for secure in (False, True):
         assert ftp.sendcmd('MDTM original').startswith('213 ')
         assert 'original' in ftp.nlst()
         assert any(name == 'original' for name, facts in ftp.mlsd())
+        mlst = ftp.sendcmd('MLST /directory/original').splitlines()
+        assert len(mlst) == 3 and mlst[0].startswith('250-') and mlst[2].startswith('250 '), mlst
+        assert mlst[1].startswith(' type=file;size=11;') and mlst[1].endswith(' /directory/original'), mlst
+        try:
+            ftp.sendcmd('MLST /directory/missing')
+        except ftplib.error_perm as error:
+            assert str(error).startswith('550 '), error
+        else:
+            raise AssertionError('MLST accepted a missing path')
         listing = []
         ftp.retrlines('LIST', listing.append)
         assert any('original' in line for line in listing)

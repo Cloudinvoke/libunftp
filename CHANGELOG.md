@@ -2,6 +2,31 @@
 
 ### Unreleased
 
+- **BREAKING**: Move `SiteCommandHandler` and `SiteCommandContext` into `unftp_core::site`,
+  and move `Reply` and `ReplyCode` into `unftp_core::controlchan`. The existing
+  `libunftp::options` imports still work. SITE extension crates can now depend on
+  `unftp-core` and use libunftp as a dev-dependency for server examples and tests.
+  This builds on the SITE handler API introduced in [#571](https://github.com/Cloudinvoke/libunftp/pull/571)
+  and the session context added in [#604](https://github.com/Cloudinvoke/libunftp/pull/604).
+  - `SiteCommandContext` no longer exposes `logger`. Drop the logger argument from
+    `SiteCommandContext::new`. Handlers that log can receive a logger at construction
+    and use `ctx.trace_id` to correlate records with the session.
+  - `Reply::CodeAndMsg::msg` now holds a `ReplyLine` and `Reply::MultiLine::lines`
+    holds a `Vec<ReplyLine>`. Use `ReplyLine::new` to reject CR and LF in a line and
+    `as_str()` to read its text. The `Reply` constructors render embedded CR and LF
+    as visible escapes. Replace `Reply::new_with_string` with `Reply::new`, which now
+    accepts owned and borrowed text.
+  - `ReplyCode` is now `#[non_exhaustive]`. Add a wildcard arm to exhaustive matches.
+    `Reply::is_positive()` has been removed.
+  - Removed the internal markers `ReplyCode::NoReply`, `GroupPreliminaryReply`, and
+    `GroupPositiveCompletion`. Use `Reply::none()` to suppress a reply.
+  - The public `ReplyCode::TLS_NEGOTIATION_FAILED` alias has been removed.
+    Use `ReplyCode::UnsupportedNetworkProtocol` for the same numeric reply code, `522`.
+- Include the space after the numeric code when a single-line reply has empty text,
+  as specified by [RFC 959 §4.2](https://www.rfc-editor.org/rfc/rfc959.html#section-4.2).
+  `MLST` returns `550` for paths containing CR or LF instead of emitting a malformed
+  facts line.
+
 ### unftp-sbe-fs 0.4.2
 
 - [#612](https://github.com/Cloudinvoke/libunftp/pull/612) Stop reading a filesystem listing when its client disconnects without panicking.
