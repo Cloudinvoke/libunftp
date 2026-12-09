@@ -26,6 +26,8 @@
   as specified by [RFC 959 §4.2](https://www.rfc-editor.org/rfc/rfc959.html#section-4.2).
   `MLST` returns `550` for paths containing CR or LF instead of emitting a malformed
   facts line.
+- [#598](https://github.com/Cloudinvoke/libunftp/issues/598) Leave `EPSV` out of the `FEAT` reply in pooled listener
+  mode, where the command is refused with `502`.
 
 ### unftp-sbe-fs 0.4.2
 
