@@ -1,6 +1,9 @@
 #![allow(missing_docs)]
 #![allow(dead_code)]
 
+#[path = "common/timestamps.rs"]
+pub mod timestamps;
+
 use async_trait::async_trait;
 use libunftp::options::{ActivePassiveMode, FailedLoginsBlock, FailedLoginsPolicy};
 use libunftp::{Server, ServerBuilder};
@@ -61,7 +64,11 @@ impl TestServer {
         Self::serve(root, server).await
     }
 
-    pub async fn serve(root: TempRoot, server: Server<Filesystem, DefaultUser>) -> Self {
+    pub async fn serve<S>(root: TempRoot, server: Server<S, DefaultUser>) -> Self
+    where
+        S: unftp_core::storage::StorageBackend<DefaultUser> + 'static,
+        S::Metadata: 'static,
+    {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = Arc::new(server);

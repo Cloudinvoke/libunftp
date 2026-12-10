@@ -150,6 +150,17 @@ with ftplib.FTP() as ftp:
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[ignore = "requires Python 3 with ftplib"]
+async fn python_timestamp_ranges() {
+    let server = common::timestamps::server().await;
+    run(
+        "python3",
+        &["-I", "-c", include_str!("real_clients/timestamps.py"), &server.addr.port().to_string()],
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 #[ignore = "requires lftp with TLS support"]
 async fn lftp_transfers() {
     for flags in [TlsFlags::V1_2, TlsFlags::V1_3, TlsFlags::default()] {
