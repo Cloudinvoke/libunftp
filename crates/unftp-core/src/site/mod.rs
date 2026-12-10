@@ -55,7 +55,7 @@
 //!     User: UserDetail + 'static,
 //! {
 //!     async fn handle(&self, ctx: &SiteCommandContext<Storage, User>) -> Reply {
-//!         if !ctx.arguments.is_empty() {
+//!         if !ctx.arguments().is_empty() {
 //!             return Reply::new(ReplyCode::ParameterSyntaxError, "Usage: SITE VERSION");
 //!         }
 //!         Reply::new(ReplyCode::CommandOkay, env!("CARGO_PKG_VERSION"))
@@ -67,11 +67,28 @@
 //! }
 //! ```
 //!
-//! For unit tests, construct a context with [`SiteCommandContext::new`] and set the fields relevant
-//! to the case, including `user` when testing authenticated storage access. For an integration test,
+//! For unit tests, construct a context with [`SiteCommandContext::new`] and use its `with_*` methods
+//! to describe the case, including `with_user` when testing authenticated storage access. For an integration test,
 //! connect to the server, log in, send `SITE VERSION`, and assert the reply. Also test an invalid
 //! invocation, such as `SITE VERSION extra`. If the handler logs, give it an application logger at
 //! construction time and attach [`SiteCommandContext::trace_id`] to correlate records with libunftp.
+//!
+//! # Migrating from public context fields
+//!
+//! Context fields are private. Replace `ctx.arguments` with `ctx.arguments()`,
+//! `ctx.storage` with `ctx.storage()`, and `ctx.user.as_ref().as_ref()` with `ctx.user()`.
+//! Likewise use `command()`, `username()`, `cwd()`, `source_ip()`, and `trace_id()`.
+//! Replace fixture field assignments with `with_username`, `with_user`, `with_cwd`,
+//! `with_source_ip`, and `with_trace_id`. For example, `.with_user(Some(user))` supplies
+//! user details without requiring an `Arc`; `.with_user(None)` clears them. The constructor
+//! still accepts shared storage, and `with_user` also accepts shared user details so the
+//! server can create a snapshot without cloning the user itself.
+//!
+//! To retain the snapshot beyond `handle`, clone the context with
+//! `let snapshot = (*context).clone()` and move it into the background task.
+//! Cloning shares storage and user details without requiring either type to implement
+//! `Clone`; the other snapshot values are copied or cloned. Access them through the
+//! same methods inside the task. The snapshot does not track later session changes.
 //!
 //! # Background and examples
 //!
@@ -101,7 +118,7 @@ use async_trait::async_trait;
 use std::{
     fmt::{self, Formatter},
     net::{IpAddr, Ipv4Addr},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
 };
 
@@ -208,8 +225,12 @@ impl SiteCommandHelp {
 /// after the client has authenticated successfully.
 ///
 /// The context is a snapshot of the session taken when the command is dispatched. It is
-/// `#[non_exhaustive]` so that fields can be added without breaking handlers; outside this crate,
-/// build one with [`SiteCommandContext::new`].
+/// read through borrowed accessors. Build synthetic contexts with [`SiteCommandContext::new`]
+/// and its `with_*` methods. Synthetic contexts may omit the user and username; server dispatch
+/// supplies authenticated user details. Changing a snapshot does not change the live session.
+///
+/// Clone the context to retain it after the handler returns, for example in a spawned task.
+/// Clones share storage and user details; neither `Storage` nor `User` needs to implement `Clone`.
 #[non_exhaustive]
 pub struct SiteCommandContext<Storage, User>
 where
@@ -218,24 +239,24 @@ where
     User: UserDetail + 'static,
 {
     /// The SITE subcommand name, normalised to uppercase, e.g. for `SITE FOO bar baz` this is `"FOO"`.
-    pub command: String,
+    command: String,
     /// The arguments provided after the SITE subcommand name, e.g. for `SITE FOO bar baz` this
     /// will be `"bar baz"`.
-    pub arguments: String,
+    arguments: String,
     /// The username of the authenticated user.
-    pub username: Option<String>,
+    username: Option<String>,
     /// The storage back-end instance for the session.
-    pub storage: Arc<Storage>,
+    storage: Arc<Storage>,
     /// The authenticated user's details.
-    pub user: Arc<Option<User>>,
+    user: Arc<Option<User>>,
     /// The session's current working directory, as set by `CWD` and `CDUP`. Resolve relative paths
     /// in [`arguments`](Self::arguments) against it, as the built-in commands do.
-    pub cwd: PathBuf,
+    cwd: PathBuf,
     /// The IP address of the client. In proxy protocol mode this is the client's address as
     /// reported by the proxy, not the proxy's own address.
-    pub source_ip: IpAddr,
+    source_ip: IpAddr,
     /// Identifies the session in libunftp logs and notification events.
-    pub trace_id: String,
+    trace_id: String,
 }
 
 impl<Storage, User> SiteCommandContext<Storage, User>
@@ -247,8 +268,8 @@ where
     /// Creates a context, for example to unit test a [`SiteCommandHandler`].
     ///
     /// The remaining fields describe a session with no authenticated user, a working directory of
-    /// `/`, an unspecified source IP address and an empty trace ID. Assign them directly to describe
-    /// a different session.
+    /// `/`, an unspecified source IP address and an empty trace ID. Use the `with_*` methods
+    /// to describe a different session.
     ///
     /// # Parameters
     ///
@@ -265,10 +286,10 @@ where
     /// use unftp_core::storage::StorageBackend;
     ///
     /// fn test_context<S: StorageBackend<DefaultUser> + 'static>(storage: Arc<S>) -> SiteCommandContext<S, DefaultUser> {
-    ///     let mut ctx = SiteCommandContext::new("send", "file.txt", storage);
-    ///     ctx.username = Some("alice".to_string());
-    ///     ctx.cwd = "/orders".into();
-    ///     ctx
+    ///     SiteCommandContext::new("send", "file.txt", storage)
+    ///         .with_username("alice")
+    ///         .with_user(Some(DefaultUser))
+    ///         .with_cwd("/orders")
     /// }
     /// ```
     pub fn new(command: impl Into<String>, arguments: impl Into<String>, storage: Arc<Storage>) -> Self {
@@ -282,6 +303,83 @@ where
             source_ip: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
             trace_id: String::new(),
         }
+    }
+
+    /// The uppercase SITE subcommand name.
+    pub fn command(&self) -> &str {
+        &self.command
+    }
+
+    /// The text following the subcommand name.
+    pub fn arguments(&self) -> &str {
+        &self.arguments
+    }
+
+    /// The authenticated username, if present.
+    pub fn username(&self) -> Option<&str> {
+        self.username.as_deref()
+    }
+
+    /// The storage backend for this snapshot.
+    pub fn storage(&self) -> &Storage {
+        &self.storage
+    }
+
+    /// The authenticated user details, if present.
+    pub fn user(&self) -> Option<&User> {
+        self.user.as_ref().as_ref()
+    }
+
+    /// The working directory used to resolve relative paths.
+    pub fn cwd(&self) -> &Path {
+        &self.cwd
+    }
+
+    /// The client IP address, including the original client in proxy mode.
+    pub fn source_ip(&self) -> IpAddr {
+        self.source_ip
+    }
+
+    /// The session identifier used in logs and notification events.
+    pub fn trace_id(&self) -> &str {
+        &self.trace_id
+    }
+
+    /// Sets the username for this snapshot.
+    #[must_use]
+    pub fn with_username(mut self, username: impl Into<String>) -> Self {
+        self.username = Some(username.into());
+        self
+    }
+
+    /// Sets user details for this snapshot. Accepts `Some(user)`, `None`, or shared details.
+    ///
+    /// This does not authenticate a session or change its username.
+    #[must_use]
+    pub fn with_user(mut self, user: impl Into<Arc<Option<User>>>) -> Self {
+        self.user = user.into();
+        self
+    }
+
+    /// Sets the working directory for this snapshot.
+    #[must_use]
+    pub fn with_cwd(mut self, cwd: impl Into<PathBuf>) -> Self {
+        self.cwd = cwd.into();
+        self
+    }
+
+    /// Sets the client IP address for this snapshot.
+    #[must_use]
+    pub fn with_source_ip(mut self, source_ip: IpAddr) -> Self {
+        self.source_ip = source_ip;
+        self
+    }
+
+    /// Sets the session identifier for this snapshot.
+    #[must_use]
+    pub fn with_trace_id(mut self, trace_id: impl Into<String>) -> Self {
+        self.trace_id = trace_id.into();
+        self
     }
 }
 
@@ -300,5 +398,39 @@ where
             .field("source_ip", &self.source_ip)
             .field("trace_id", &self.trace_id)
             .finish_non_exhaustive()
+    }
+}
+
+impl<Storage, User> Clone for SiteCommandContext<Storage, User>
+where
+    Storage: StorageBackend<User> + 'static,
+    User: UserDetail + 'static,
+{
+    fn clone(&self) -> Self {
+        Self {
+            command: self.command.clone(),
+            arguments: self.arguments.clone(),
+            username: self.username.clone(),
+            storage: Arc::clone(&self.storage),
+            user: Arc::clone(&self.user),
+            cwd: self.cwd.clone(),
+            source_ip: self.source_ip,
+            trace_id: self.trace_id.clone(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // This must compile with only the extension traits, without Clone bounds.
+    #[allow(dead_code)]
+    fn clone_without_backend_or_user_clone<Storage, User>(context: &SiteCommandContext<Storage, User>) -> SiteCommandContext<Storage, User>
+    where
+        Storage: StorageBackend<User> + 'static,
+        User: UserDetail + 'static,
+    {
+        context.clone()
     }
 }

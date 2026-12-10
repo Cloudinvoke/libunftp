@@ -10,9 +10,10 @@ use std::sync::{
 };
 use tokio::net::TcpStream;
 use unftp_core::{
-    auth::UserDetail,
+    auth::{DefaultUser, UserDetail},
     storage::{Metadata, StorageBackend},
 };
+use unftp_sbe_fs::Filesystem;
 
 use common::{read_from_server, send_to_server};
 
@@ -29,7 +30,7 @@ where
     User: UserDetail + 'static,
 {
     async fn handle(&self, ctx: &SiteCommandContext<Storage, User>) -> Reply {
-        Reply::new(ReplyCode::CommandOkay, &ctx.arguments)
+        Reply::new(ReplyCode::CommandOkay, ctx.arguments())
     }
 
     fn help(&self) -> SiteCommandHelp {
@@ -50,7 +51,8 @@ where
     User: UserDetail + 'static,
 {
     async fn handle(&self, ctx: &SiteCommandContext<Storage, User>) -> Reply {
-        Reply::new(ReplyCode::CommandOkay, ctx.username.as_deref().unwrap_or("<none>"))
+        assert!(ctx.user().is_some(), "server dispatch must supply authenticated user details");
+        Reply::new(ReplyCode::CommandOkay, ctx.username().unwrap_or("<none>"))
     }
 
     fn help(&self) -> SiteCommandHelp {
@@ -69,7 +71,7 @@ where
     User: UserDetail + 'static,
 {
     async fn handle(&self, ctx: &SiteCommandContext<Storage, User>) -> Reply {
-        Reply::new(ReplyCode::CommandOkay, ctx.cwd.to_string_lossy())
+        Reply::new(ReplyCode::CommandOkay, ctx.cwd().to_string_lossy())
     }
 
     fn help(&self) -> SiteCommandHelp {
@@ -88,7 +90,7 @@ where
     User: UserDetail + 'static,
 {
     async fn handle(&self, ctx: &SiteCommandContext<Storage, User>) -> Reply {
-        Reply::new(ReplyCode::CommandOkay, format!("{} {}", ctx.source_ip, ctx.trace_id))
+        Reply::new(ReplyCode::CommandOkay, format!("{} {}", ctx.source_ip(), ctx.trace_id()))
     }
 
     fn help(&self) -> SiteCommandHelp {
@@ -438,4 +440,55 @@ async fn test_unregistered_site_command_returns_502() {
 
     send_to_server("SITE BOGUS\r\n", &stream).await;
     assert_eq!(read_from_server(&mut buffer, &stream).await, "502 Unknown SITE command\r\n");
+}
+
+#[test]
+fn synthetic_context_supports_optional_user_and_borrowed_access() {
+    let storage = Arc::new(Filesystem::new(std::env::temp_dir()).unwrap());
+    let context = SiteCommandContext::<_, DefaultUser>::new("echo", " file.txt ", storage.clone());
+    assert_eq!(context.command(), "ECHO");
+    assert_eq!(context.arguments(), " file.txt ");
+    assert!(context.user().is_none());
+    assert!(context.username().is_none());
+    assert_eq!(context.cwd(), std::path::Path::new("/"));
+    assert!(std::ptr::eq(context.storage(), storage.as_ref()));
+    let context = context
+        .with_username("alice")
+        .with_user(Some(DefaultUser))
+        .with_cwd("/orders")
+        .with_source_ip("127.0.0.2".parse().unwrap())
+        .with_trace_id("test-session");
+    assert!(context.user().is_some());
+    assert_eq!(context.username(), Some("alice"));
+    assert_eq!(context.cwd(), std::path::Path::new("/orders"));
+    assert_eq!(context.source_ip().to_string(), "127.0.0.2");
+    assert_eq!(context.trace_id(), "test-session");
+    let context = context.with_user(None);
+    assert!(context.user().is_none());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn cloned_context_outlives_original_in_spawned_task() {
+    let storage = Arc::new(Filesystem::new(std::env::temp_dir()).unwrap());
+    let context = SiteCommandContext::<_, DefaultUser>::new("echo", "hello", storage.clone())
+        .with_user(Some(DefaultUser))
+        .with_username("alice")
+        .with_cwd("/orders")
+        .with_source_ip("127.0.0.2".parse().unwrap())
+        .with_trace_id("retained-session");
+    let snapshot = context.clone();
+    assert!(std::ptr::eq(context.user().unwrap(), snapshot.user().unwrap()));
+    drop(context);
+    tokio::spawn(async move {
+        assert!(std::ptr::eq(snapshot.storage(), storage.as_ref()));
+        assert!(snapshot.user().is_some());
+        assert_eq!(snapshot.command(), "ECHO");
+        assert_eq!(snapshot.arguments(), "hello");
+        assert_eq!(snapshot.username(), Some("alice"));
+        assert_eq!(snapshot.cwd(), std::path::Path::new("/orders"));
+        assert_eq!(snapshot.source_ip().to_string(), "127.0.0.2");
+        assert_eq!(snapshot.trace_id(), "retained-session");
+    })
+    .await
+    .unwrap();
 }

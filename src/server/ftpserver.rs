@@ -931,7 +931,7 @@ where
     ///     User: UserDetail + 'static,
     /// {
     ///     async fn handle(&self, ctx: &SiteCommandContext<Storage, User>) -> Reply {
-    ///         Reply::new(ReplyCode::CommandOkay, &ctx.arguments)
+    ///         Reply::new(ReplyCode::CommandOkay, ctx.arguments())
     ///     }
     ///
     ///     fn help(&self) -> SiteCommandHelp {
@@ -1432,7 +1432,7 @@ mod tests {
         User: UserDetail + 'static,
     {
         async fn handle(&self, ctx: &SiteCommandContext<Storage, User>) -> Reply {
-            Reply::new(ReplyCode::CommandOkay, &ctx.arguments)
+            Reply::new(ReplyCode::CommandOkay, ctx.arguments())
         }
 
         fn help(&self) -> SiteCommandHelp {
@@ -1489,7 +1489,7 @@ mod tests {
         User: UserDetail + 'static,
     {
         async fn handle(&self, ctx: &SiteCommandContext<Storage, User>) -> Reply {
-            Reply::new(ReplyCode::CommandOkay, &ctx.arguments)
+            Reply::new(ReplyCode::CommandOkay, ctx.arguments())
         }
 
         fn help(&self) -> SiteCommandHelp {

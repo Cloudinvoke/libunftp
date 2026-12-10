@@ -29,13 +29,15 @@ impl Site {
         Storage::Metadata: Metadata,
     {
         let session = context.session.lock().await;
-        let mut site = SiteCommandContext::new(self.command.clone(), self.arguments.clone(), session.storage.clone());
-        site.username = session.username.clone();
-        site.user = session.user.clone();
-        site.cwd = session.cwd.clone();
-        site.source_ip = session.client_addr().ip();
-        site.trace_id = session.trace_id.to_string();
-        site
+        let site = SiteCommandContext::new(self.command.clone(), self.arguments.clone(), session.storage.clone())
+            .with_user(session.user.clone())
+            .with_cwd(session.cwd.clone())
+            .with_source_ip(session.client_addr().ip())
+            .with_trace_id(session.trace_id.to_string());
+        match &session.username {
+            Some(username) => site.with_username(username),
+            None => site,
+        }
     }
 }
 
