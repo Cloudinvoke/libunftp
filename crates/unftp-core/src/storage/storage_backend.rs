@@ -103,6 +103,13 @@ impl std::fmt::Display for Permissions {
     }
 }
 
+fn utc_from_system_time(system_time: SystemTime) -> Option<UtcDateTime> {
+    match system_time.duration_since(SystemTime::UNIX_EPOCH) {
+        Ok(duration) => UtcDateTime::UNIX_EPOCH.checked_add(time::Duration::try_from(duration).ok()?),
+        Err(error) => UtcDateTime::UNIX_EPOCH.checked_sub(time::Duration::try_from(error.duration()).ok()?),
+    }
+}
+
 /// Fileinfo contains the path and `Metadata` of a file.
 ///
 /// [`Metadata`]: crate::storage::Metadata
@@ -129,7 +136,7 @@ where
             .modified()
             .ok()
             .and_then(|system_time| {
-                let modified = UtcDateTime::from(system_time);
+                let modified = utc_from_system_time(system_time)?;
                 let format = if modified.year() == UtcDateTime::now().year() {
                     format_description!("[month repr:short] [day] [hour]:[minute]")
                 } else {
@@ -381,5 +388,18 @@ impl From<std::io::Error> for Error {
             // Other errors are assumed to be local transient problems, retryable for the client
             _ => Error::new(ErrorKind::LocalError, err),
         }
+    }
+}
+
+#[cfg(test)]
+mod timestamp_tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn out_of_range_modified_time_has_no_utc_date() {
+        let year_10000 = SystemTime::UNIX_EPOCH + Duration::from_secs(253_402_300_800);
+        assert!(utc_from_system_time(year_10000).is_none());
+        assert!(utc_from_system_time(SystemTime::UNIX_EPOCH).is_some());
     }
 }
