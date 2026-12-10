@@ -2,8 +2,11 @@
 
 [![Crate Version](https://img.shields.io/crates/v/unftp-core.svg)](https://crates.io/crates/unftp-core)
 [![API Docs](https://docs.rs/unftp-core/badge.svg)](https://docs.rs/unftp-core)
+[![Build Status](https://github.com/Cloudinvoke/libunftp/actions/workflows/rust.yml/badge.svg?branch=master)](https://github.com/Cloudinvoke/libunftp/actions/workflows/rust.yml)
 [![Crate License](https://img.shields.io/crates/l/unftp-core.svg)](https://crates.io/crates/unftp-core)
 [![Follow on Telegram](https://img.shields.io/badge/Follow%20on-Telegram-brightgreen.svg)](https://t.me/unftp)
+[![Downloads](https://img.shields.io/crates/d/unftp-core.svg?logo=rust)](https://crates.io/crates/unftp-core)
+[![GitHub Stars](https://img.shields.io/github/stars/Cloudinvoke/libunftp?style=flat)](https://github.com/Cloudinvoke/libunftp/stargazers)
 
 When you need to FTP, but don't want to.
 

@@ -2,8 +2,11 @@
 
 [![Crate Version](https://img.shields.io/crates/v/unftp-auth-jsonfile.svg)](https://crates.io/crates/unftp-auth-jsonfile)
 [![API Docs](https://docs.rs/unftp-auth-jsonfile/badge.svg)](https://docs.rs/unftp-auth-jsonfile)
+[![Build Status](https://github.com/Cloudinvoke/libunftp/actions/workflows/rust.yml/badge.svg?branch=master)](https://github.com/Cloudinvoke/libunftp/actions/workflows/rust.yml)
 [![Crate License](https://img.shields.io/crates/l/unftp-auth-jsonfile.svg)](https://crates.io/crates/unftp-auth-jsonfile)
 [![Follow on Telegram](https://img.shields.io/badge/Follow%20on-Telegram-brightgreen.svg)](https://t.me/unftp)
+[![Downloads](https://img.shields.io/crates/d/unftp-auth-jsonfile.svg?logo=rust)](https://crates.io/crates/unftp-auth-jsonfile)
+[![GitHub Stars](https://img.shields.io/github/stars/Cloudinvoke/libunftp?style=flat)](https://github.com/Cloudinvoke/libunftp/stargazers)
 
 An authenticator back-end for [libunftp](https://github.com/Cloudinvoke/libunftp) that authenticates against a JSON file.
 
