@@ -1,3 +1,7 @@
+//! The RFC 3659 Modification Time (`MDTM`) command.
+//!
+//! See [RFC 3659 section 3](https://www.rfc-editor.org/rfc/rfc3659.html#section-3).
+
 use crate::{
     auth::UserDetail,
     server::{
@@ -73,7 +77,9 @@ where
                             }
                             None => {
                                 slog::warn!(logger, "MDTM: could not format modification time for path {:?}", path);
-                                Reply::new(ReplyCode::LocalError, "Modification time is out of range")
+                                // RFC 3659 section 3.2: when modification time information is
+                                // unavailable for the named entity, a 550 reply should be sent.
+                                Reply::new(ReplyCode::FileError, "Modification time is out of range")
                             }
                         };
                         if let Err(err) = tx_success.send(ControlChanMsg::CommandChannelReply(reply)).await {
