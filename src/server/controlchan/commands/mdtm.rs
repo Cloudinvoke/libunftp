@@ -12,7 +12,7 @@ use crate::{
 };
 use async_trait::async_trait;
 use std::{path::PathBuf, sync::Arc};
-use time::{UtcDateTime, format_description::FormatItem, macros::format_description};
+use time::{format_description::FormatItem, macros::format_description};
 use tokio::sync::mpsc::Sender;
 
 const RFC3659_TIME: &[FormatItem<'_>] = format_description!("[year][month][day][hour][minute][second]");
@@ -65,17 +65,19 @@ where
                     };
 
                     if let Some(mtime) = modification_time {
-                        let mtime = UtcDateTime::from(mtime);
-                        let Ok(mtime) = mtime.format(RFC3659_TIME) else {
-                            slog::warn!(logger, "MDTM: could not format modification time for path {:?}", path);
-                            return;
+                        let formatted = super::utc_from_system_time(mtime).and_then(|mtime| mtime.format(RFC3659_TIME).ok());
+                        let reply = match formatted {
+                            Some(mtime) => {
+                                slog::info!(logger, "MDTM: Successfully fetched modification time for path {:?}", path);
+                                Reply::new(ReplyCode::FileStatus, mtime)
+                            }
+                            None => {
+                                slog::warn!(logger, "MDTM: could not format modification time for path {:?}", path);
+                                Reply::new(ReplyCode::LocalError, "Modification time is out of range")
+                            }
                         };
-                        slog::info!(logger, "MDTM: Successfully fetched modification time for path {:?}", path);
-                        if let Err(err) = tx_success
-                            .send(ControlChanMsg::CommandChannelReply(Reply::new(ReplyCode::FileStatus, mtime)))
-                            .await
-                        {
-                            slog::warn!(logger, "MDTM: Could not send internal message to notify of MDTM success: {}", err);
+                        if let Err(err) = tx_success.send(ControlChanMsg::CommandChannelReply(reply)).await {
+                            slog::warn!(logger, "MDTM: Could not send internal message to notify of MDTM result: {}", err);
                         }
                     }
                 }

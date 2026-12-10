@@ -15,7 +15,7 @@ use crate::{
 };
 use async_trait::async_trait;
 use std::sync::Arc;
-use time::{UtcDateTime, macros::format_description};
+use time::macros::format_description;
 use unftp_core::controlchan::ReplyLine;
 
 #[derive(Debug)]
@@ -78,11 +78,11 @@ pub fn format_facts<M: Metadata>(metadata: &M) -> String {
 
     facts.push(format!("size={}", metadata.len()));
 
-    if let Ok(modified) = metadata.modified() {
-        let modified = UtcDateTime::from(modified);
-        if let Ok(modified) = modified.format(format_description!("[year][month][day][hour][minute][second]")) {
-            facts.push(format!("modify={modified}"));
-        }
+    if let Ok(modified) = metadata.modified()
+        && let Some(modified) = super::utc_from_system_time(modified)
+        && let Ok(modified) = modified.format(format_description!("[year][month][day][hour][minute][second]"))
+    {
+        facts.push(format!("modify={modified}"));
     }
 
     // Choosing not to implement create, unique, perm, lang, media-type, charset or most of the
