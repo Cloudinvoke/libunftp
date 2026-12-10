@@ -1,16 +1,22 @@
 # Changelog
 
-### Unreleased
+### libunftp 0.27.0
 
 - **BREAKING**: Move `SiteCommandHandler` and `SiteCommandContext` into `unftp_core::site`,
   and move `Reply` and `ReplyCode` into `unftp_core::controlchan`. The existing
   `libunftp::options` imports still work. SITE extension crates can now depend on
   `unftp-core` and use libunftp as a dev-dependency for server examples and tests.
   This builds on the SITE handler API introduced in [#571](https://github.com/Cloudinvoke/libunftp/pull/571)
-  and the session context added in [#604](https://github.com/Cloudinvoke/libunftp/pull/604).
+  and the session context added in [#604](https://github.com/Cloudinvoke/libunftp/pull/604)
+  ([#652](https://github.com/Cloudinvoke/libunftp/pull/652)).
   - `SiteCommandContext` no longer exposes `logger`. Drop the logger argument from
     `SiteCommandContext::new`. Handlers that log can receive a logger at construction
-    and use `ctx.trace_id` to correlate records with the session.
+    and use `ctx.trace_id()` to correlate records with the session.
+  - Context fields are private. Replace field access with `arguments()`, `storage()`,
+    `user()`, `username()`, `command()`, `cwd()`, `source_ip()`, and `trace_id()`.
+    Use `with_*` methods to construct fixtures. Clone the context to retain it in a
+    background task; storage and user types need not implement `Clone`
+    ([#660](https://github.com/Cloudinvoke/libunftp/pull/660)).
   - `Reply::CodeAndMsg::msg` now holds a `ReplyLine` and `Reply::MultiLine::lines`
     holds a `Vec<ReplyLine>`. Use `ReplyLine::new` to reject CR and LF in a line and
     `as_str()` to read its text. The `Reply` constructors render embedded CR and LF
@@ -25,10 +31,10 @@
 - Advertise each custom `SITE` subcommand registered through `ServerBuilder::site_command`
   as `SITE <NAME>` in the [RFC 2389](https://www.rfc-editor.org/rfc/rfc2389#section-3.2)
   `FEAT` reply, so clients can discover it without probing. Existing registrations are
-  advertised without code changes.
+  advertised without code changes ([#657](https://github.com/Cloudinvoke/libunftp/pull/657)).
 - **BREAKING**: Answer `HELP SITE` and `HELP SITE <NAME>`, also accepted as
   `SITE HELP [<NAME>]`, as described in [RFC 959 §4.1.3](https://www.rfc-editor.org/rfc/rfc959#section-4.1.3)
-  ([#658](https://github.com/Cloudinvoke/libunftp/issues/658)). The reply lists the `SITE`
+  ([#659](https://github.com/Cloudinvoke/libunftp/pull/659)). The reply lists the `SITE`
   subcommands available to the logged-in user, including `SITE MD5`, and describes one
   subcommand with its usage. Unknown names get `502`. `HELP SITE` requires login, and the
   text set with `ServerBuilder::help_text` no longer answers it.
@@ -40,9 +46,15 @@
 - Include the space after the numeric code when a single-line reply has empty text,
   as specified by [RFC 959 §4.2](https://www.rfc-editor.org/rfc/rfc959.html#section-4.2).
   `MLST` returns `550` for paths containing CR or LF instead of emitting a malformed
-  facts line.
+  facts line ([#652](https://github.com/Cloudinvoke/libunftp/pull/652)).
 - [#598](https://github.com/Cloudinvoke/libunftp/issues/598) Leave `EPSV` out of the `FEAT` reply in pooled listener
-  mode, where the command is refused with `502`.
+  mode, where the command is refused with `502` ([#654](https://github.com/Cloudinvoke/libunftp/pull/654)).
+
+- Replace chrono with time internally and handle unrepresentable modification dates
+  without panicking. `LIST` uses an unknown-date placeholder, machine listings omit
+  the unrepresentable modification fact, and `MDTM` replies with `550`
+  ([#651](https://github.com/Cloudinvoke/libunftp/pull/651), [#656](https://github.com/Cloudinvoke/libunftp/pull/656)).
+- Depend on the published `unftp-core` 0.1.2.
 
 ### unftp-core 0.1.2
 

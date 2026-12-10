@@ -1,4 +1,4 @@
-#![doc(html_root_url = "https://docs.rs/libunftp/0.26.0")]
+#![doc(html_root_url = "https://docs.rs/libunftp/0.27.0")]
 
 //! libunftp is an extensible, async, cloud orientated FTP(S) server library.
 //!
@@ -17,7 +17,7 @@
 //!
 //! ```toml
 //! [dependencies]
-//! libunftp = "0.26.0"
+//! libunftp = "0.27.0"
 //! unftp-sbe-fs = "0.4.2"
 //! tokio = { version = "1", features = ["full"] }
 //! ```
