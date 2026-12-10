@@ -324,3 +324,69 @@ impl Reply {
         Reply::None
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reply_lines_reject_protocol_delimiters() {
+        for text in ["first\rsecond", "first\nsecond", "first\r\nsecond"] {
+            assert!(ReplyLine::new(text).is_err());
+            assert!(ReplyLine::try_from(text.to_owned()).is_err());
+        }
+        for text in ["", "Résumé saved", "a\0b"] {
+            let line = ReplyLine::new(text).unwrap();
+            assert_eq!(line.as_str(), text);
+            assert_eq!(String::from(line), text);
+        }
+    }
+
+    #[test]
+    fn single_line_construction_accepts_owned_and_borrowed_text() {
+        let expected = Reply::CodeAndMsg {
+            code: ReplyCode::CommandOkay,
+            msg: ReplyLine::new("Saved").unwrap(),
+        };
+        assert_eq!(Reply::new(ReplyCode::CommandOkay, "Saved"), expected);
+        assert_eq!(Reply::new(ReplyCode::CommandOkay, String::from("Saved")), expected);
+    }
+
+    #[test]
+    fn convenience_constructors_escape_instead_of_splitting_lines() {
+        let text = "first\r\nsecond";
+        let escaped = ReplyLine::new(r"first\r\nsecond").unwrap();
+        assert_eq!(
+            Reply::new(ReplyCode::CommandOkay, text),
+            Reply::CodeAndMsg {
+                code: ReplyCode::CommandOkay,
+                msg: escaped.clone(),
+            }
+        );
+        assert_eq!(
+            Reply::new_multiline(ReplyCode::HelpMessage, [text, "", "last"]),
+            Reply::MultiLine {
+                code: ReplyCode::HelpMessage,
+                lines: vec![escaped, ReplyLine::default(), ReplyLine::new("last").unwrap()],
+            }
+        );
+    }
+
+    #[test]
+    fn multiline_construction_preserves_order_and_empty_input() {
+        assert_eq!(
+            Reply::new_multiline(ReplyCode::HelpMessage, [1, 2]),
+            Reply::MultiLine {
+                code: ReplyCode::HelpMessage,
+                lines: vec![ReplyLine::new("1").unwrap(), ReplyLine::new("2").unwrap()],
+            }
+        );
+        assert_eq!(
+            Reply::new_multiline(ReplyCode::HelpMessage, Vec::<String>::new()),
+            Reply::MultiLine {
+                code: ReplyCode::HelpMessage,
+                lines: vec![],
+            }
+        );
+    }
+}
