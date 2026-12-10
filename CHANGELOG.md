@@ -22,6 +22,10 @@
     `GroupPositiveCompletion`. Use `Reply::none()` to suppress a reply.
   - The public `ReplyCode::TLS_NEGOTIATION_FAILED` alias has been removed.
     Use `ReplyCode::UnsupportedNetworkProtocol` for the same numeric reply code, `522`.
+- Advertise each custom `SITE` subcommand registered through `ServerBuilder::site_command`
+  as `SITE <NAME>` in the [RFC 2389](https://www.rfc-editor.org/rfc/rfc2389#section-3.2)
+  `FEAT` reply, so clients can discover it without probing. Existing registrations are
+  advertised without code changes.
 - Include the space after the numeric code when a single-line reply has empty text,
   as specified by [RFC 959 §4.2](https://www.rfc-editor.org/rfc/rfc959.html#section-4.2).
   `MLST` returns `550` for paths containing CR or LF instead of emitting a malformed

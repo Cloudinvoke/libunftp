@@ -57,6 +57,8 @@ where
         if args.sitemd5 != SiteMd5::None && args.storage_features & FEATURE_SITEMD5 > 0 {
             feat_text.push(" SITE MD5");
         }
+        let site_commands: Vec<String> = args.site_handlers.keys().map(|name| format!(" SITE {name}")).collect();
+        feat_text.extend(site_commands.iter().map(String::as_str));
 
         // Show them in alphabetical order.
         feat_text.sort_unstable();

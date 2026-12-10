@@ -96,6 +96,65 @@ async fn login(stream: &TcpStream, buffer: &mut [u8]) {
     assert_eq!(read_from_server(buffer, stream).await, "230 User logged in, proceed\r\n");
 }
 
+async fn feat(stream: &TcpStream, buffer: &mut [u8]) -> String {
+    send_to_server("FEAT\r\n", stream).await;
+    let mut features = String::new();
+    while !features.ends_with("211 END\r\n") {
+        features.push_str(read_from_server(buffer, stream).await);
+    }
+    features
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn test_feat_advertises_custom_site_commands() {
+    let server = site_server().await;
+
+    let stream = server.connect().await;
+    let mut buffer = vec![0_u8; 1024];
+    assert_eq!(read_from_server(&mut buffer, &stream).await, "220 Welcome test\r\n");
+
+    assert_eq!(
+        feat(&stream, &mut buffer).await,
+        "211-Extensions supported:\r\n \
+         EPSV\r\n \
+         MDTM\r\n \
+         MLSD\r\n \
+         MLST\r\n \
+         REST STREAM\r\n \
+         SITE CONNECTION\r\n \
+         SITE ECHO\r\n \
+         SITE MD5\r\n \
+         SITE WHEREAMI\r\n \
+         SITE WHOAMI\r\n \
+         SIZE\r\n \
+         UTF8\r\n\
+         211 END\r\n"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn test_feat_without_custom_site_commands() {
+    let server = common::TestServer::start_with(|builder| builder.greeting("Welcome test")).await;
+
+    let stream = server.connect().await;
+    let mut buffer = vec![0_u8; 1024];
+    assert_eq!(read_from_server(&mut buffer, &stream).await, "220 Welcome test\r\n");
+
+    assert_eq!(
+        feat(&stream, &mut buffer).await,
+        "211-Extensions supported:\r\n \
+         EPSV\r\n \
+         MDTM\r\n \
+         MLSD\r\n \
+         MLST\r\n \
+         REST STREAM\r\n \
+         SITE MD5\r\n \
+         SIZE\r\n \
+         UTF8\r\n\
+         211 END\r\n"
+    );
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn test_custom_site_command_is_dispatched() {
     let server = site_server().await;
