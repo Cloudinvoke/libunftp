@@ -44,6 +44,13 @@
 - [#598](https://github.com/Cloudinvoke/libunftp/issues/598) Leave `EPSV` out of the `FEAT` reply in pooled listener
   mode, where the command is refused with `502`.
 
+### unftp-core 0.1.2
+
+- Add custom SITE extension interfaces (`SiteCommandHandler`, `SiteCommandContext`, and `SiteCommandHelp`) and shared control reply types (`Reply`, `ReplyCode`, and `ReplyLine`). Extension crates can depend on core without depending on the server ([#652](https://github.com/Cloudinvoke/libunftp/pull/652), [#659](https://github.com/Cloudinvoke/libunftp/pull/659)).
+- Give SITE contexts borrowed accessors and construction methods. Contexts can be cloned for background tasks without requiring storage backends or user types to implement `Clone` ([#660](https://github.com/Cloudinvoke/libunftp/pull/660)).
+- Replace internal chrono usage with time and handle out-of-range modification timestamps without panicking ([#651](https://github.com/Cloudinvoke/libunftp/pull/651)).
+- Clarify that `Metadata::is_file` identifies regular files retrievable with `RETR`; the server rejects `SIZE` for other entries. Existing authentication and storage trait signatures are unchanged ([#627](https://github.com/Cloudinvoke/libunftp/pull/627)).
+
 ### unftp-sbe-fs 0.4.2
 
 - [#612](https://github.com/Cloudinvoke/libunftp/pull/612) Stop reading a filesystem listing when its client disconnects without panicking.

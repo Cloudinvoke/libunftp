@@ -51,7 +51,7 @@ hyper-util = "0.1.21"
 time = { version = "0.3.55", default-features = false }
 lazy_static = "1.5.1"
 libunftp = { version = "0.26.0", path = "." }
-unftp-core = { version = "0.1.1", path = "crates/unftp-core" }
+unftp-core = { version = "0.1.2", path = "crates/unftp-core" }
 percent-encoding = "2.3.2"
 # Minimum patched verifier for RUSTSEC-2026-0382, including downstream lockfiles.
 rustls-webpki = { version = "0.103.17", default-features = false }
