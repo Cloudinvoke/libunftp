@@ -897,6 +897,10 @@ where
     /// Names must contain only ASCII letters, digits, `-`, or `_`. Subcommands cannot be
     /// registered more than once, and the built-in `SITE MD5` cannot be replaced. Invalid or
     /// duplicate registrations are reported by [`build`](Self::build).
+    ///
+    /// Each registered subcommand is advertised as `SITE <NAME>` in the
+    /// [RFC 2389](https://www.rfc-editor.org/rfc/rfc2389#section-3.2) `FEAT` reply.
+    ///
     /// A handler that logs can receive the application’s logger when it is constructed and
     /// attach the context’s session trace ID to its log records.
     ///
