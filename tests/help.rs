@@ -10,6 +10,11 @@ use unftp_sbe_fs::Filesystem;
 
 /// The reply to HELP, every line of it, once logged in
 async fn help_reply(addr: SocketAddr) -> Vec<String> {
+    reply_to(addr, "HELP\r\n").await
+}
+
+/// The reply to `command`, every line of it, once logged in anonymously
+async fn reply_to(addr: SocketAddr, command: &str) -> Vec<String> {
     let mut stream = BufReader::new(TcpStream::connect(addr).await.unwrap());
     let mut line = String::new();
 
@@ -24,7 +29,7 @@ async fn help_reply(addr: SocketAddr) -> Vec<String> {
     send(&mut stream, &mut line, "USER anonymous\r\n", "331").await;
     send(&mut stream, &mut line, "PASS anonymous\r\n", "230").await;
 
-    stream.get_mut().write_all(b"HELP\r\n").await.unwrap();
+    stream.get_mut().write_all(command.as_bytes()).await.unwrap();
     let mut reply = Vec::new();
     loop {
         line.clear();
@@ -56,6 +61,29 @@ async fn help_text_replaces_the_reply() {
     .await;
     let reply = help_reply(server.addr).await;
     assert_eq!(reply, ["214-The following commands are recognized.", " ABOR CWD LIST", "214 Help OK."]);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn help_text_applies_to_other_topics_but_not_help_site() {
+    let server = common::TestServer::start_with(|builder| builder.greeting("Welcome test").help_text(["Custom help."])).await;
+
+    assert_eq!(reply_to(server.addr, "HELP RETR\r\n").await, ["214 Custom help."]);
+    assert_eq!(
+        reply_to(server.addr, "HELP SITE\r\n").await,
+        [
+            "214-The following SITE commands are recognized:",
+            " HELP  Show help for SITE commands",
+            "214 Use HELP SITE <NAME> for details"
+        ]
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn help_site_omits_md5_for_anonymous_users_by_default() {
+    let server = common::TestServer::start_with(|builder| builder.greeting("Welcome test")).await;
+
+    let reply = reply_to(server.addr, "HELP SITE\r\n").await;
+    assert!(!reply.iter().any(|line| line.contains("MD5")), "{reply:?}");
 }
 
 #[test]

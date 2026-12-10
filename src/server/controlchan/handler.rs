@@ -4,7 +4,7 @@ use crate::{
         ControlChanMsg,
         chancomms::SwitchboardSender,
         controlchan::{Reply, command::Command, error::ControlChanError},
-        ftpserver::options::{PassiveHost, SiteCommandHandler, SiteMd5},
+        ftpserver::options::{PassiveHost, SiteCommandHandler, SiteCommandHelp, SiteMd5},
         session::SharedSession,
     },
     storage::{Metadata, StorageBackend},
@@ -22,6 +22,18 @@ where
     User: UserDetail,
 {
     async fn handle(&self, args: CommandContext<Storage, User>) -> Result<Reply, ControlChanError>;
+}
+
+/// A registered `SITE` subcommand, with the help text that was validated when it was registered
+pub(crate) struct SiteCommand<Storage, User> {
+    pub handler: Box<dyn SiteCommandHandler<Storage, User>>,
+    pub help: SiteCommandHelp,
+}
+
+impl<Storage, User> std::fmt::Debug for SiteCommand<Storage, User> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SiteCommand").field("help", &self.help).finish_non_exhaustive()
+    }
 }
 
 /// Represents arguments passed to a `CommandHandler`
@@ -44,5 +56,5 @@ where
     pub tx_prebound_loop: Option<SwitchboardSender<Storage, User>>,
     pub logger: slog::Logger,
     pub sitemd5: SiteMd5,
-    pub site_handlers: Arc<HashMap<String, Arc<dyn SiteCommandHandler<Storage, User>>>>,
+    pub site_handlers: Arc<HashMap<String, SiteCommand<Storage, User>>>,
 }

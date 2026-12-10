@@ -15,6 +15,16 @@ use async_trait::async_trait;
 use std::{path::PathBuf, sync::Arc};
 use tokio::sync::mpsc::Sender;
 
+/// Whether `SITE MD5` would be accepted for the given user, as checked by [`Md5`].
+pub(crate) fn md5_available(sitemd5: SiteMd5, storage_features: u32, username: Option<&str>) -> bool {
+    let allowed = match sitemd5 {
+        SiteMd5::All => true,
+        SiteMd5::Accounts => username.is_some_and(|u| u != "anonymous" && u != "ftp"),
+        SiteMd5::None => false,
+    };
+    allowed && storage_features & FEATURE_SITEMD5 != 0
+}
+
 #[derive(Debug)]
 pub struct Md5 {
     path: PathBuf,

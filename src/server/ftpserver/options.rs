@@ -13,7 +13,7 @@ use std::{
 };
 use tokio::net::TcpSocket;
 pub use unftp_core::controlchan::{InvalidReplyLine, Reply, ReplyCode, ReplyLine};
-pub use unftp_core::site::{SiteCommandContext, SiteCommandHandler};
+pub use unftp_core::site::{SiteCommandContext, SiteCommandHandler, SiteCommandHelp};
 
 // Once we're sure about the types of these I think its good to expose it to the API user so that
 // he/she can see what our server defaults are.
