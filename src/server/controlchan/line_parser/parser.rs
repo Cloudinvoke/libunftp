@@ -71,7 +71,15 @@ where
                 _ => return Err(ParseErrorKind::InvalidCommand.into()),
             }
         }
-        "HELP" => Command::Help,
+        "HELP" => {
+            // Only `HELP SITE [<NAME>]` is interpreted; any other argument gets the general reply.
+            let params = parse_to_eol(cmd_params).unwrap_or_default();
+            let mut words = params.split(|&b| b == b' ').filter(|word| !word.is_empty());
+            match words.next() {
+                Some(topic) if topic.eq_ignore_ascii_case(b"SITE") => parse_help_site(words)?,
+                _ => Command::Help,
+            }
+        }
         "NOOP" => {
             let params = parse_to_eol(cmd_params)?;
             if !params.is_empty() {
@@ -395,6 +403,10 @@ where
                     let file = String::from_utf8_lossy(&params).to_string().into();
                     Command::Md5 { file }
                 }
+                "HELP" => {
+                    let params = parse_to_eol(cmd_params)?;
+                    parse_help_site(params.split(|&b| b == b' ').filter(|word| !word.is_empty()))?
+                }
                 _ => {
                     let params = parse_to_eol(cmd_params)?;
                     Command::Site {
@@ -414,6 +426,15 @@ where
     };
 
     Ok(cmd)
+}
+
+/// Parses the optional subcommand name that follows `HELP SITE` or `SITE HELP`.
+fn parse_help_site<'a>(mut words: impl Iterator<Item = &'a [u8]>) -> Result<Command> {
+    let command = words.next().map(normalize).transpose()?;
+    if words.next().is_some() {
+        return Err(ParseErrorKind::InvalidCommand.into());
+    }
+    Ok(Command::HelpSite { command })
 }
 
 fn split_token_params(vec: &[u8]) -> (&[u8], &[u8]) {

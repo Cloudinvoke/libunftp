@@ -26,6 +26,17 @@
   as `SITE <NAME>` in the [RFC 2389](https://www.rfc-editor.org/rfc/rfc2389#section-3.2)
   `FEAT` reply, so clients can discover it without probing. Existing registrations are
   advertised without code changes.
+- **BREAKING**: Answer `HELP SITE` and `HELP SITE <NAME>`, also accepted as
+  `SITE HELP [<NAME>]`, as described in [RFC 959 §4.1.3](https://www.rfc-editor.org/rfc/rfc959#section-4.1.3)
+  ([#658](https://github.com/Cloudinvoke/libunftp/issues/658)). The reply lists the `SITE`
+  subcommands available to the logged-in user, including `SITE MD5`, and describes one
+  subcommand with its usage. Unknown names get `502`. `HELP SITE` requires login, and the
+  text set with `ServerBuilder::help_text` no longer answers it.
+  - `SiteCommandHandler` has a new required method, `help`, which returns a
+    `SiteCommandHelp`. Implement it to describe the command, for example
+    `SiteCommandHelp::new("Show the hash of a file").with_usage("[<algorithm>] <path>")`.
+  - `HELP` is now reserved: `ServerBuilder::site_command("HELP", ...)` makes `build()`
+    return an error, as `MD5` already did.
 - Include the space after the numeric code when a single-line reply has empty text,
   as specified by [RFC 959 §4.2](https://www.rfc-editor.org/rfc/rfc959.html#section-4.2).
   `MLST` returns `550` for paths containing CR or LF instead of emitting a malformed

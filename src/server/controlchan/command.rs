@@ -37,6 +37,11 @@ pub enum Command {
         mode: ModeParam,
     },
     Help,
+    /// `HELP SITE [<NAME>]`, or its alias `SITE HELP [<NAME>]`.
+    HelpSite {
+        /// The SITE subcommand to describe, normalised to uppercase. `None` lists all of them.
+        command: Option<String>,
+    },
     Noop,
     Pasv,
     Epsv,

@@ -8,7 +8,9 @@
 mod common;
 
 use common::TestServer;
-use libunftp::options::{ActivePassiveMode, FtpsClientAuth, FtpsRequired, FtpsSessionReuse, TlsFlags};
+use libunftp::options::{
+    ActivePassiveMode, FtpsClientAuth, FtpsRequired, FtpsSessionReuse, Reply, ReplyCode, SiteCommandContext, SiteCommandHandler, SiteCommandHelp, TlsFlags,
+};
 use std::{process::Stdio, time::Duration};
 use tokio::{io::AsyncReadExt, process::Command};
 
@@ -145,6 +147,59 @@ with ftplib.FTP() as ftp:
     assert ftp.connect('127.0.0.1', int(sys.argv[1]), timeout=10) == '220 '
     assert ftp.login().startswith('230 ')
     assert ftp.sendcmd('NOOP').startswith('200 ')
+"#;
+    run("python3", &["-I", "-c", script, &server.addr.port().to_string()]).await;
+}
+
+#[derive(Debug)]
+struct EchoHandler;
+
+#[async_trait::async_trait]
+impl<Storage, User> SiteCommandHandler<Storage, User> for EchoHandler
+where
+    Storage: unftp_core::storage::StorageBackend<User> + 'static,
+    User: unftp_core::auth::UserDetail + 'static,
+{
+    async fn handle(&self, ctx: &SiteCommandContext<Storage, User>) -> Reply {
+        Reply::new(ReplyCode::CommandOkay, &ctx.arguments)
+    }
+
+    fn help(&self) -> SiteCommandHelp {
+        SiteCommandHelp::new("Reply with the arguments").with_usage("<text>")
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires Python 3 with ftplib"]
+async fn python_help_site() {
+    let server = TestServer::start_with(|builder| builder.site_command("ECHO", EchoHandler)).await;
+    let script = r#"
+import ftplib
+import sys
+
+def rejected(command, reply):
+    try:
+        ftp.sendcmd(command)
+    except ftplib.error_perm as error:
+        assert str(error) == reply, str(error)
+    else:
+        raise AssertionError(command + ' must be rejected')
+
+with ftplib.FTP() as ftp:
+    ftp.connect('127.0.0.1', int(sys.argv[1]), timeout=10)
+    rejected('HELP SITE', '530 Please authenticate')
+    ftp.login()
+    assert ftp.sendcmd('HELP SITE') == '\n'.join([
+        '214-The following SITE commands are recognized:',
+        ' ECHO  Reply with the arguments',
+        ' HELP  Show help for SITE commands',
+        '214 Use HELP SITE <NAME> for details',
+    ]), ftp.lastresp
+    detail = '\n'.join(['214-SITE ECHO: Reply with the arguments', ' Usage: SITE ECHO <text>', '214 End'])
+    assert ftp.sendcmd('HELP SITE ECHO') == detail
+    assert ftp.sendcmd('SITE HELP ECHO') == detail
+    rejected('HELP SITE BOGUS', '502 Unknown SITE command')
+    assert ftp.sendcmd('SITE ECHO hello') == '200 hello'
 "#;
     run("python3", &["-I", "-c", script, &server.addr.port().to_string()]).await;
 }

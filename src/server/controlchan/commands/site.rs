@@ -48,10 +48,10 @@ where
 {
     #[tracing_attributes::instrument]
     async fn handle(&self, context: CommandContext<Storage, User>) -> Result<Reply, ControlChanError> {
-        let Some(handler) = context.site_handlers.get(&self.command) else {
+        let Some(site_command) = context.site_handlers.get(&self.command) else {
             return Ok(Reply::new(ReplyCode::CommandNotImplemented, "Unknown SITE command"));
         };
         let site_context = self.narrow(&context).await;
-        Ok(handler.handle(&site_context).await)
+        Ok(site_command.handler.handle(&site_context).await)
     }
 }

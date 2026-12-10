@@ -6,7 +6,7 @@ mod mode;
 pub mod options;
 
 use super::{
-    controlchan,
+    controlchan::{self, handler::SiteCommand},
     failed_logins::FailedLoginsCache,
     ftpserver::{error::ServerError, error::ShutdownError, options::FtpsRequired, options::SiteCommandHandler, options::SiteMd5},
     shutdown,
@@ -76,7 +76,7 @@ where
     listener_mode: ListenerMode,
     logger: slog::Logger,
     site_md5: SiteMd5,
-    site_handlers: Arc<HashMap<String, Arc<dyn SiteCommandHandler<Storage, User>>>>,
+    site_handlers: Arc<HashMap<String, SiteCommand<Storage, User>>>,
     shutdown: Pin<Box<dyn Future<Output = options::Shutdown> + Send + Sync>>,
     failed_logins_policy: Option<FailedLoginsPolicy>,
     failed_logins: Option<Arc<FailedLoginsCache>>,
@@ -114,7 +114,7 @@ where
     listener_mode: ListenerMode,
     logger: slog::Logger,
     site_md5: SiteMd5,
-    site_handlers: HashMap<String, Arc<dyn SiteCommandHandler<Storage, User>>>,
+    site_handlers: HashMap<String, SiteCommand<Storage, User>>,
     configuration_error: Option<String>,
     shutdown: Pin<Box<dyn Future<Output = options::Shutdown> + Send + Sync>>,
     failed_logins_policy: Option<FailedLoginsPolicy>,
@@ -610,6 +610,9 @@ where
     /// Each item is sent as one line of the reply, so it must not contain a carriage return (`\r`)
     /// or a line feed (`\n`). If one does, [`build`](Self::build) returns an error.
     ///
+    /// The text replaces the reply to `HELP` with or without an argument, except `HELP SITE`,
+    /// which lists the `SITE` subcommands registered with [`site_command`](Self::site_command).
+    ///
     /// # Example
     ///
     /// ```rust
@@ -895,11 +898,14 @@ where
     /// normalised to uppercase internally.
     ///
     /// Names must contain only ASCII letters, digits, `-`, or `_`. Subcommands cannot be
-    /// registered more than once, and the built-in `SITE MD5` cannot be replaced. Invalid or
-    /// duplicate registrations are reported by [`build`](Self::build).
+    /// registered more than once, and the built-in `SITE MD5` and `SITE HELP` cannot be replaced.
+    /// Invalid or duplicate registrations, and help text containing a line break, are reported by
+    /// [`build`](Self::build).
     ///
     /// Each registered subcommand is advertised as `SITE <NAME>` in the
-    /// [RFC 2389](https://www.rfc-editor.org/rfc/rfc2389#section-3.2) `FEAT` reply.
+    /// [RFC 2389](https://www.rfc-editor.org/rfc/rfc2389#section-3.2) `FEAT` reply. Authenticated
+    /// clients can list the subcommands with `HELP SITE` and describe one with `HELP SITE <NAME>`,
+    /// using the text from [`SiteCommandHandler::help`](options::SiteCommandHandler::help).
     ///
     /// A handler that logs can receive the application’s logger when it is constructed and
     /// attach the context’s session trace ID to its log records.
@@ -909,7 +915,7 @@ where
     /// ```rust
     /// use async_trait::async_trait;
     /// use libunftp::ServerBuilder;
-    /// use libunftp::options::{Reply, ReplyCode, SiteCommandContext, SiteCommandHandler};
+    /// use libunftp::options::{Reply, ReplyCode, SiteCommandContext, SiteCommandHandler, SiteCommandHelp};
     /// use unftp_core::auth::UserDetail;
     /// use unftp_core::storage::{Metadata, StorageBackend};
     /// use unftp_sbe_fs::Filesystem;
@@ -927,6 +933,10 @@ where
     ///     async fn handle(&self, ctx: &SiteCommandContext<Storage, User>) -> Reply {
     ///         Reply::new(ReplyCode::CommandOkay, &ctx.arguments)
     ///     }
+    ///
+    ///     fn help(&self) -> SiteCommandHelp {
+    ///         SiteCommandHelp::new("Reply with the arguments").with_usage("<text>")
+    ///     }
     /// }
     ///
     /// let server = ServerBuilder::new(Box::new(|| Filesystem::new("/tmp").unwrap()))
@@ -942,9 +952,17 @@ where
         let valid = !key.is_empty() && key.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_');
         if !valid {
             self.configuration_error.get_or_insert_with(|| format!("Invalid SITE command name: {key:?}"));
-        } else if key == "MD5" {
+            return self;
+        }
+        if key == "MD5" || key == "HELP" {
             self.configuration_error
-                .get_or_insert_with(|| "Cannot replace built-in SITE command MD5".to_string());
+                .get_or_insert_with(|| format!("Cannot replace built-in SITE command {key}"));
+            return self;
+        }
+        let help = handler.help();
+        if let Some(line) = help_line_break(&help) {
+            self.configuration_error
+                .get_or_insert_with(|| format!("HELP text for SITE command {key} contains a line break: {line:?}"));
         } else {
             match self.site_handlers.entry(key) {
                 std::collections::hash_map::Entry::Occupied(entry) => {
@@ -953,7 +971,10 @@ where
                         .get_or_insert_with(|| format!("Cannot register SITE command {key} more than once"));
                 }
                 std::collections::hash_map::Entry::Vacant(entry) => {
-                    entry.insert(Arc::new(handler));
+                    entry.insert(SiteCommand {
+                        handler: Box::new(handler),
+                        help,
+                    });
                 }
             }
         }
@@ -1384,10 +1405,19 @@ impl From<u16> for ListenerMode {
     }
 }
 
+/// Returns the first help line containing a CR or LF that would break the `HELP SITE` reply.
+fn help_line_break(help: &options::SiteCommandHelp) -> Option<String> {
+    std::iter::once(help.summary())
+        .chain(help.usage())
+        .find(|line| line.contains(['\r', '\n']))
+        .or_else(|| help.description().lines().find(|line| line.contains('\r')))
+        .map(str::to_string)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::options::{Reply, ReplyCode, SiteCommandContext};
+    use crate::options::{Reply, ReplyCode, SiteCommandContext, SiteCommandHelp};
     use async_trait::async_trait;
     use unftp_sbe_fs::Filesystem;
 
@@ -1403,6 +1433,10 @@ mod tests {
     {
         async fn handle(&self, ctx: &SiteCommandContext<Storage, User>) -> Reply {
             Reply::new(ReplyCode::CommandOkay, &ctx.arguments)
+        }
+
+        fn help(&self) -> SiteCommandHelp {
+            SiteCommandHelp::new("Do nothing")
         }
     }
 
@@ -1435,6 +1469,52 @@ mod tests {
         let result = builder().site_command("md5", NoopHandler).build();
         assert!(result.is_err());
         assert!(result.unwrap_err().to_string().contains("MD5"));
+    }
+
+    #[test]
+    fn site_command_rejects_help_at_build() {
+        let result = builder().site_command("help", NoopHandler).build();
+        assert!(result.is_err());
+        assert!(result.unwrap_err().to_string().contains("HELP"));
+    }
+
+    #[derive(Debug)]
+    struct HelpHandler(SiteCommandHelp);
+
+    #[async_trait]
+    impl<Storage, User> SiteCommandHandler<Storage, User> for HelpHandler
+    where
+        Storage: StorageBackend<User> + 'static,
+        Storage::Metadata: Metadata,
+        User: UserDetail + 'static,
+    {
+        async fn handle(&self, ctx: &SiteCommandContext<Storage, User>) -> Reply {
+            Reply::new(ReplyCode::CommandOkay, &ctx.arguments)
+        }
+
+        fn help(&self) -> SiteCommandHelp {
+            self.0.clone()
+        }
+    }
+
+    #[test]
+    fn site_command_rejects_help_with_line_breaks_at_build() {
+        let invalid = [
+            SiteCommandHelp::new("Show\r\n214 the hash"),
+            SiteCommandHelp::new("Show the hash").with_usage("<path>\n"),
+            SiteCommandHelp::new("Show the hash").with_description("ok\nnot\rok"),
+            SiteCommandHelp::new("Show the hash").with_description("ends with a carriage return\r"),
+        ];
+        for help in invalid {
+            let result = builder().site_command("HASH", HelpHandler(help.clone())).build();
+            assert!(result.is_err(), "{help:?}");
+            assert!(result.unwrap_err().to_string().contains("line break"));
+        }
+
+        let valid = SiteCommandHelp::new("Show the hash")
+            .with_usage("<path>")
+            .with_description("Uses SHA-256.\r\n\nSee RFC 6234.\n");
+        assert!(builder().site_command("HASH", HelpHandler(valid)).build().is_ok());
     }
 
     #[test]

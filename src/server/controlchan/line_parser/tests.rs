@@ -178,6 +178,26 @@ fn parse_help() {
 
     let input = "HELP bla\r\n";
     assert_eq!(parse(input).unwrap(), Command::Help);
+
+    let input = "HELP SITES\r\n";
+    assert_eq!(parse(input).unwrap(), Command::Help);
+}
+
+#[test]
+fn parse_help_site() {
+    let all = Command::HelpSite { command: None };
+    let hash = Command::HelpSite {
+        command: Some("HASH".to_string()),
+    };
+    for input in ["HELP SITE\r\n", "help site\r\n", "HELP  SITE \r\n", "SITE HELP\r\n"] {
+        assert_eq!(parse(input), Ok(all.clone()), "{input:?}");
+    }
+    for input in ["HELP SITE HASH\r\n", "help site hash\r\n", "SITE HELP HASH\r\n", "site help hash\r\n"] {
+        assert_eq!(parse(input), Ok(hash.clone()), "{input:?}");
+    }
+    for input in ["HELP SITE HASH extra\r\n", "SITE HELP HASH extra\r\n"] {
+        assert_eq!(parse(input), Err(ParseErrorKind::InvalidCommand.into()), "{input:?}");
+    }
 }
 
 #[test]

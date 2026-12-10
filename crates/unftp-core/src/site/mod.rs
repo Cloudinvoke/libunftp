@@ -24,7 +24,9 @@
 //!    [`StorageBackend`] and [`UserDetail`] can work across applications and backends. Use the
 //!    session's [`SiteCommandContext::storage`] and [`SiteCommandContext::user`] for storage
 //!    operations, resolving relative paths against [`SiteCommandContext::cwd`]. Apply any
-//!    permissions specific to the operation in the handler.
+//!    permissions specific to the operation in the handler. Its [`help`](SiteCommandHandler::help)
+//!    method describes the command to clients that send `HELP SITE` or `HELP SITE <NAME>`, as
+//!    [RFC 959 §4.1.3] recommends.
 //! 3. Return a [`Reply`] using a [`ReplyCode`](crate::controlchan::ReplyCode) such as `200` for success or `501` for invalid
 //!    arguments. Use [`Reply::new_multiline`] for multiple lines and pass one message per line.
 //!    The convenience constructors escape carriage returns and line feeds in reply text.
@@ -33,13 +35,14 @@
 //!    following example using `.site_command("VERSION", VersionHandler)` before `.build()`.
 //!    If the application configures a user detail provider, register the handler after that call.
 //!    Registration names are case-insensitive and may contain ASCII letters, digits, hyphens,
-//!    and underscores. The builder rejects duplicates and reserves `MD5` for the built-in command.
+//!    and underscores. The builder rejects duplicates and reserves `MD5` and `HELP` for the
+//!    built-in commands.
 //!
 //! ```rust
 //! use async_trait::async_trait;
 //! use unftp_core::auth::UserDetail;
 //! use unftp_core::controlchan::{Reply, ReplyCode};
-//! use unftp_core::site::{SiteCommandContext, SiteCommandHandler};
+//! use unftp_core::site::{SiteCommandContext, SiteCommandHandler, SiteCommandHelp};
 //! use unftp_core::storage::StorageBackend;
 //!
 //! #[derive(Debug)]
@@ -56,6 +59,10 @@
 //!             return Reply::new(ReplyCode::ParameterSyntaxError, "Usage: SITE VERSION");
 //!         }
 //!         Reply::new(ReplyCode::CommandOkay, env!("CARGO_PKG_VERSION"))
+//!     }
+//!
+//!     fn help(&self) -> SiteCommandHelp {
+//!         SiteCommandHelp::new("Show the application version")
 //!     }
 //! }
 //! ```
@@ -114,6 +121,87 @@ where
 {
     /// Called when the client issues the `SITE <NAME> [arguments]` command.
     async fn handle(&self, context: &SiteCommandContext<Storage, User>) -> Reply;
+
+    /// Describes this command in the replies to `HELP SITE` and `HELP SITE <NAME>`.
+    ///
+    /// The server calls this once, when the handler is registered, and keeps the result. Help is
+    /// only shown to authenticated clients.
+    fn help(&self) -> SiteCommandHelp;
+}
+
+/// Help text for a custom `SITE` subcommand, returned by [`SiteCommandHandler::help`].
+///
+/// `HELP SITE` lists every subcommand with its [`summary`](Self::summary). `HELP SITE <NAME>` shows
+/// the summary, the [`usage`](Self::usage) line and the [`description`](Self::description).
+///
+/// The summary and usage must each fit on one line. The description may span several lines,
+/// separated by `\n` or `\r\n`. libunftp reports any other carriage return or line feed as a
+/// configuration error when the handler is registered.
+///
+/// # Example
+///
+/// ```rust
+/// use unftp_core::site::SiteCommandHelp;
+///
+/// let help = SiteCommandHelp::new("Show the hash of a file")
+///     .with_usage("[<algorithm>] <path>")
+///     .with_description(
+///         "Supported algorithms: SHA-256 (default), SHA-1, MD5, CRC32.\n\
+///          The hash is computed by the storage back-end.",
+///     );
+/// assert_eq!(help.usage(), Some("[<algorithm>] <path>"));
+/// assert_eq!(help.description().lines().count(), 2);
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SiteCommandHelp {
+    summary: String,
+    usage: Option<String>,
+    description: String,
+}
+
+impl SiteCommandHelp {
+    /// Creates help with a one-line summary of what the command does.
+    pub fn new(summary: impl Into<String>) -> Self {
+        SiteCommandHelp {
+            summary: summary.into(),
+            usage: None,
+            description: String::new(),
+        }
+    }
+
+    /// Sets the arguments the command accepts, for example `"[<algorithm>] <path>"`.
+    ///
+    /// Leave out the command itself: the server prefixes the registered `SITE <NAME>`.
+    #[must_use = "with_usage returns the updated help rather than changing it in place"]
+    pub fn with_usage(mut self, usage: impl Into<String>) -> Self {
+        self.usage = Some(usage.into());
+        self
+    }
+
+    /// Sets further text shown by `HELP SITE <NAME>`, for example from `include_str!`.
+    ///
+    /// The text is split into reply lines at `\n` and `\r\n`. A final line ending is ignored and
+    /// blank lines are kept.
+    #[must_use = "with_description returns the updated help rather than changing it in place"]
+    pub fn with_description(mut self, description: impl Into<String>) -> Self {
+        self.description = description.into();
+        self
+    }
+
+    /// The one-line summary.
+    pub fn summary(&self) -> &str {
+        &self.summary
+    }
+
+    /// The arguments the command accepts, without the `SITE <NAME>` prefix.
+    pub fn usage(&self) -> Option<&str> {
+        self.usage.as_deref()
+    }
+
+    /// The text shown after the usage line by `HELP SITE <NAME>`.
+    pub fn description(&self) -> &str {
+        &self.description
+    }
 }
 
 /// Context passed to a custom [`SiteCommandHandler`]. Custom SITE commands are dispatched only

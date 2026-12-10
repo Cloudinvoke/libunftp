@@ -3,11 +3,16 @@ pub mod common;
 
 use async_trait::async_trait;
 use common::TestAuthenticator;
-use libunftp::options::{Reply, ReplyCode, SiteCommandContext, SiteCommandHandler};
-use std::sync::Arc;
+use libunftp::options::{Reply, ReplyCode, SiteCommandContext, SiteCommandHandler, SiteCommandHelp, SiteMd5};
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
 use tokio::net::TcpStream;
-use unftp_core::auth::UserDetail;
-use unftp_core::storage::{Metadata, StorageBackend};
+use unftp_core::{
+    auth::UserDetail,
+    storage::{Metadata, StorageBackend},
+};
 
 use common::{read_from_server, send_to_server};
 
@@ -26,6 +31,12 @@ where
     async fn handle(&self, ctx: &SiteCommandContext<Storage, User>) -> Reply {
         Reply::new(ReplyCode::CommandOkay, &ctx.arguments)
     }
+
+    fn help(&self) -> SiteCommandHelp {
+        SiteCommandHelp::new("Reply with the arguments")
+            .with_usage("<text>")
+            .with_description("Useful for testing.\r\n\n200 is the reply code.\n")
+    }
 }
 
 #[derive(Debug)]
@@ -40,6 +51,10 @@ where
 {
     async fn handle(&self, ctx: &SiteCommandContext<Storage, User>) -> Reply {
         Reply::new(ReplyCode::CommandOkay, ctx.username.as_deref().unwrap_or("<none>"))
+    }
+
+    fn help(&self) -> SiteCommandHelp {
+        SiteCommandHelp::new("")
     }
 }
 
@@ -56,6 +71,10 @@ where
     async fn handle(&self, ctx: &SiteCommandContext<Storage, User>) -> Reply {
         Reply::new(ReplyCode::CommandOkay, ctx.cwd.to_string_lossy())
     }
+
+    fn help(&self) -> SiteCommandHelp {
+        SiteCommandHelp::new("Show the working directory")
+    }
 }
 
 #[derive(Debug)]
@@ -70,6 +89,10 @@ where
 {
     async fn handle(&self, ctx: &SiteCommandContext<Storage, User>) -> Reply {
         Reply::new(ReplyCode::CommandOkay, format!("{} {}", ctx.source_ip, ctx.trace_id))
+    }
+
+    fn help(&self) -> SiteCommandHelp {
+        SiteCommandHelp::new("Show the client address and trace ID")
     }
 }
 
@@ -153,6 +176,179 @@ async fn test_feat_without_custom_site_commands() {
          UTF8\r\n\
          211 END\r\n"
     );
+}
+
+/// Reads a complete reply, single or multiline.
+async fn reply(stream: &TcpStream, buffer: &mut [u8]) -> String {
+    let mut reply = String::new();
+    loop {
+        reply.push_str(read_from_server(buffer, stream).await);
+        let last = reply.strip_suffix("\r\n").and_then(|reply| reply.rsplit("\r\n").next());
+        if let Some(last) = last.map(str::as_bytes)
+            && last.len() >= 4
+            && last[..3].iter().all(u8::is_ascii_digit)
+            && last[3] == b' '
+        {
+            return reply;
+        }
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn test_help_site_requires_login() {
+    let server = site_server().await;
+
+    let stream = server.connect().await;
+    let mut buffer = vec![0_u8; 1024];
+    assert_eq!(read_from_server(&mut buffer, &stream).await, "220 Welcome test\r\n");
+
+    for command in ["HELP SITE\r\n", "HELP SITE ECHO\r\n", "SITE HELP\r\n"] {
+        send_to_server(command, &stream).await;
+        assert_eq!(read_from_server(&mut buffer, &stream).await, "530 Please authenticate\r\n", "{command:?}");
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn test_help_site_lists_site_commands() {
+    let server = site_server().await;
+
+    let stream = server.connect().await;
+    let mut buffer = vec![0_u8; 1024];
+    login(&stream, &mut buffer).await;
+
+    let expected = "214-The following SITE commands are recognized:\r\n \
+                    CONNECTION  Show the client address and trace ID\r\n \
+                    ECHO        Reply with the arguments\r\n \
+                    HELP        Show help for SITE commands\r\n \
+                    MD5         Show the MD5 hash of a file\r\n \
+                    WHEREAMI    Show the working directory\r\n \
+                    WHOAMI\r\n\
+                    214 Use HELP SITE <NAME> for details\r\n";
+    send_to_server("HELP SITE\r\n", &stream).await;
+    assert_eq!(reply(&stream, &mut buffer).await, expected);
+    send_to_server("site help\r\n", &stream).await;
+    assert_eq!(reply(&stream, &mut buffer).await, expected);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn test_help_site_describes_one_command() {
+    let server = site_server().await;
+
+    let stream = server.connect().await;
+    let mut buffer = vec![0_u8; 1024];
+    login(&stream, &mut buffer).await;
+
+    let expected = "214-SITE ECHO: Reply with the arguments\r\n \
+                    Usage: SITE ECHO <text>\r\n \
+                    Useful for testing.\r\n \
+                    \r\n \
+                    200 is the reply code.\r\n\
+                    214 End\r\n";
+    for command in ["HELP SITE ECHO\r\n", "help site echo\r\n", "SITE HELP ECHO\r\n"] {
+        send_to_server(command, &stream).await;
+        assert_eq!(reply(&stream, &mut buffer).await, expected, "{command:?}");
+    }
+
+    send_to_server("HELP SITE HELP\r\n", &stream).await;
+    assert_eq!(
+        reply(&stream, &mut buffer).await,
+        "214-SITE HELP: Show help for SITE commands\r\n Usage: SITE HELP [<name>]\r\n214 End\r\n"
+    );
+
+    send_to_server("HELP SITE MD5\r\n", &stream).await;
+    assert_eq!(
+        reply(&stream, &mut buffer).await,
+        "214-SITE MD5: Show the MD5 hash of a file\r\n Usage: SITE MD5 <path>\r\n214 End\r\n"
+    );
+
+    send_to_server("HELP SITE WHOAMI\r\n", &stream).await;
+    assert_eq!(reply(&stream, &mut buffer).await, "214-SITE WHOAMI\r\n214 End\r\n");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn test_help_site_rejects_unknown_command() {
+    let server = site_server().await;
+
+    let stream = server.connect().await;
+    let mut buffer = vec![0_u8; 1024];
+    login(&stream, &mut buffer).await;
+
+    for command in ["HELP SITE BOGUS\r\n", "SITE HELP BOGUS\r\n"] {
+        send_to_server(command, &stream).await;
+        assert_eq!(read_from_server(&mut buffer, &stream).await, "502 Unknown SITE command\r\n", "{command:?}");
+    }
+
+    send_to_server("HELP SITE ECHO extra\r\n", &stream).await;
+    assert_eq!(read_from_server(&mut buffer, &stream).await, "501 Invalid Parameter\r\n");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn test_help_site_omits_md5_when_disabled() {
+    let server = common::TestServer::start_with(|builder| {
+        builder
+            .authenticator(Arc::new(TestAuthenticator {}))
+            .greeting("Welcome test")
+            .sitemd5(SiteMd5::None)
+    })
+    .await;
+
+    let stream = server.connect().await;
+    let mut buffer = vec![0_u8; 1024];
+    login(&stream, &mut buffer).await;
+
+    send_to_server("HELP SITE\r\n", &stream).await;
+    assert_eq!(
+        reply(&stream, &mut buffer).await,
+        "214-The following SITE commands are recognized:\r\n HELP  Show help for SITE commands\r\n214 Use HELP SITE <NAME> for details\r\n"
+    );
+    send_to_server("HELP SITE MD5\r\n", &stream).await;
+    assert_eq!(read_from_server(&mut buffer, &stream).await, "502 Unknown SITE command\r\n");
+}
+
+/// Numbers its help text by how often `help` has been called.
+#[derive(Debug)]
+struct CountingHelpHandler(Arc<AtomicUsize>);
+
+#[async_trait]
+impl<Storage, User> SiteCommandHandler<Storage, User> for CountingHelpHandler
+where
+    Storage: StorageBackend<User> + 'static,
+    Storage::Metadata: Metadata,
+    User: UserDetail + 'static,
+{
+    async fn handle(&self, _ctx: &SiteCommandContext<Storage, User>) -> Reply {
+        Reply::new(ReplyCode::CommandOkay, "OK")
+    }
+
+    fn help(&self) -> SiteCommandHelp {
+        let call = self.0.fetch_add(1, Ordering::SeqCst) + 1;
+        SiteCommandHelp::new(format!("Help from call {call}"))
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn test_help_site_serves_help_from_registration() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let handler = CountingHelpHandler(calls.clone());
+    let server = common::TestServer::start_with(move |builder| {
+        builder
+            .authenticator(Arc::new(TestAuthenticator {}))
+            .greeting("Welcome test")
+            .site_command("COUNT", handler)
+    })
+    .await;
+
+    let stream = server.connect().await;
+    let mut buffer = vec![0_u8; 1024];
+    login(&stream, &mut buffer).await;
+
+    for _ in 0..2 {
+        send_to_server("HELP SITE COUNT\r\n", &stream).await;
+        assert_eq!(reply(&stream, &mut buffer).await, "214-SITE COUNT: Help from call 1\r\n214 End\r\n");
+    }
+    send_to_server("HELP SITE\r\n", &stream).await;
+    assert!(reply(&stream, &mut buffer).await.contains(" COUNT  Help from call 1\r\n"));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test(flavor = "current_thread")]
