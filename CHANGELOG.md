@@ -1,5 +1,11 @@
 # Changelog
 
+### Unreleased
+
+- [#655](https://github.com/Cloudinvoke/libunftp/issues/655) Support `EPSV` in pooled listener mode, on IPv4 and
+  IPv6 control connections, and list it in `FEAT` again. IPv6 clients of a pooled server can now open
+  passive data connections.
+
 ### libunftp 0.27.0
 
 - **BREAKING**: Move `SiteCommandHandler` and `SiteCommandContext` into `unftp_core::site`,

@@ -35,11 +35,7 @@ where
 {
     #[tracing_attributes::instrument]
     async fn handle(&self, args: CommandContext<Storage, User>) -> Result<Reply, ControlChanError> {
-        let mut feat_text = vec![" SIZE", " MDTM", " UTF8", " MLST", " MLSD"];
-        // EPSV answers 502 in pooled listener mode, so it is only offered without the switchboard.
-        if args.tx_prebound_loop.is_none() {
-            feat_text.push(" EPSV");
-        }
+        let mut feat_text = vec![" SIZE", " MDTM", " UTF8", " MLST", " MLSD", " EPSV"];
         if self.active_passive_mode != ActivePassiveMode::PassiveOnly {
             feat_text.push(" EPRT");
         }

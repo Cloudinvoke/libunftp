@@ -64,6 +64,7 @@ pub use cwd::Cwd;
 pub use dele::Dele;
 pub use eprt::Eprt;
 pub use epsv::Epsv;
+pub use epsv::make_epsv_reply;
 pub use feat::Feat;
 pub use help::Help;
 pub use help_site::HelpSite;
