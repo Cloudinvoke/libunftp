@@ -6,6 +6,9 @@
   IPv6 control connections, and list it in `FEAT` again. IPv6 clients of a pooled server can now open
   passive data connections.
 - `EPSV` is refused with `502` in active-only mode, as `PASV` is, and `FEAT` leaves it out there.
+- [#581](https://github.com/Cloudinvoke/libunftp/issues/581) Add `ServerBuilder::proxy_protocol_peer_filter`. In PROXY
+  protocol mode it decides from each accepted connection's peer address, before anything is read, whether the
+  connection is served. Refused connections are logged and closed, so their PROXY header is never trusted.
 
 ### libunftp 0.27.0
 
