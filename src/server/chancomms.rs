@@ -143,6 +143,15 @@ impl fmt::Display for ControlChanMsg {
     }
 }
 
+/// The passive command that asked for a data port, which decides the shape of the reply
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PassiveCommand {
+    /// RFC 959 `PASV`, which replies with an IPv4 address and a port
+    Pasv,
+    /// RFC 2428 `EPSV`, which replies with a port only
+    Epsv,
+}
+
 /// An error that occurred during port allocation
 #[derive(Error, Debug)]
 #[error("Could not allocate port")]
@@ -157,7 +166,11 @@ where
     User: UserDetail,
 {
     /// Command to assign a data port to a session
-    AssignDataPortCommand(SharedSession<Storage, User>, oneshot::Sender<Result<Reply, PortAllocationError>>),
+    AssignDataPortCommand(
+        SharedSession<Storage, User>,
+        PassiveCommand,
+        oneshot::Sender<Result<Reply, PortAllocationError>>,
+    ),
     /// Command to clean up an active data channel (used when exiting the control loop)
     CloseDataPortCommand(SharedSession<Storage, User>),
 }
