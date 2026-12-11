@@ -28,6 +28,9 @@ where
     pub logger: slog::Logger,
     #[cfg_attr(not(feature = "proxy_protocol"), allow(dead_code))]
     pub external_control_port: Option<u16>,
+    // See `ServerBuilder::proxy_protocol_peer_filter`.
+    #[cfg_attr(not(feature = "proxy_protocol"), allow(dead_code))]
+    pub peer_filter: Option<crate::server::ftpserver::ProxyPeerFilter>,
     pub options: OptionsHolder<Storage, User>,
     pub switchboard: Switchboard<Storage, User>,
     pub shutdown_topic: Arc<shutdown::Notifier>,

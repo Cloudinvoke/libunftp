@@ -25,7 +25,14 @@ where
             // - channel messages originating from PASV, to handle the passive listening port
 
             tokio::select! {
-                Ok((tcp_stream, _socket_addr)) = self.listener.accept() => {
+                Ok((tcp_stream, socket_addr)) = self.listener.accept() => {
+                    // Refuse peers the filter does not allow before reading anything, so their
+                    // PROXY header is never trusted.
+                    if let Some(filter) = &self.peer_filter && !filter(socket_addr) {
+                        slog::warn!(self.logger, "Refused proxy connection from {:?}: not allowed by the peer filter", socket_addr);
+                        drop(tcp_stream);
+                        continue;
+                    }
                     let socket_addr = tcp_stream.peer_addr();
                     slog::info!(self.logger, "Incoming proxy connection from {:?}", socket_addr);
                     spawn_proxy_header_parsing(self.logger.clone(), tcp_stream, proxy_msg_tx.clone());
