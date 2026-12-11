@@ -5,6 +5,7 @@
 - [#655](https://github.com/Cloudinvoke/libunftp/issues/655) Support `EPSV` in pooled listener mode, on IPv4 and
   IPv6 control connections, and list it in `FEAT` again. IPv6 clients of a pooled server can now open
   passive data connections.
+- `EPSV` is refused with `502` in active-only mode, as `PASV` is, and `FEAT` leaves it out there.
 
 ### libunftp 0.27.0
 

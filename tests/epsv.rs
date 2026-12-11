@@ -4,11 +4,13 @@ pub mod common;
 
 use common::{read_from_server, send_to_server};
 use libunftp::ServerBuilder;
+use libunftp::options::ActivePassiveMode;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::ops::RangeInclusive;
 use tokio::io::AsyncReadExt;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
+use unftp_core::auth::DefaultUser;
 use unftp_sbe_fs::Filesystem;
 
 // Pooled mode needs at least two configured ports for its reservation logic.
@@ -42,16 +44,22 @@ impl Drop for PooledServer {
 /// candidate data ports are still held, so that client cannot get one of them as
 /// its ephemeral source port.
 async fn start_pooled(listener: TcpListener) -> (PooledServer, TcpStream) {
+    start_pooled_with(listener, |builder| builder).await
+}
+
+async fn start_pooled_with(
+    listener: TcpListener,
+    configure: impl FnOnce(ServerBuilder<Filesystem, DefaultUser>) -> ServerBuilder<Filesystem, DefaultUser>,
+) -> (PooledServer, TcpStream) {
     let addr = listener.local_addr().unwrap();
     let (passive_ports, reserved_listeners) = available_pooled_ports(addr.ip()).await;
     let control = TcpStream::connect(addr).await.unwrap();
     let root = common::TempRoot::new();
     let storage_root = root.0.clone();
-    let server = ServerBuilder::new(Box::new(move || Filesystem::new(storage_root.clone()).unwrap()))
+    let builder = ServerBuilder::new(Box::new(move || Filesystem::new(storage_root.clone()).unwrap()))
         .passive_ports(passive_ports)
-        .pooled_listener_mode()
-        .build()
-        .unwrap();
+        .pooled_listener_mode();
+    let server = configure(builder).build().unwrap();
     drop(reserved_listeners);
     let task = tokio::spawn(async move { server.listen_with_listener(listener).await.unwrap() });
     (PooledServer { addr, _root: root, task }, control)
@@ -171,4 +179,31 @@ async fn a_pooled_epsv_port_is_free_again_when_its_session_ends() {
         retried = epsv(&refused).await;
     }
     epsv_port(&retried);
+}
+
+async fn assert_passive_refused(control: &TcpStream) {
+    let mut reply = [0_u8; 1024];
+    let features = features(control).await;
+    assert!(!features.contains(" EPSV\r\n"), "FEAT response: {features}");
+    assert_eq!(epsv(control).await, "502 Passive mode not enabled.\r\n");
+    send_to_server("PASV\r\n", control).await;
+    assert_eq!(read_from_server(&mut reply, control).await, "502 Passive mode not enabled.\r\n");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn epsv_is_refused_in_active_only_mode() {
+    let server = common::TestServer::start_with(|builder| builder.active_passive_mode(ActivePassiveMode::ActiveOnly)).await;
+    let control = server.connect().await;
+    log_in(&control).await;
+
+    assert_passive_refused(&control).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn epsv_is_refused_in_active_only_pooled_listener_mode() {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let (_server, control) = start_pooled_with(listener, |builder| builder.active_passive_mode(ActivePassiveMode::ActiveOnly)).await;
+    log_in(&control).await;
+
+    assert_passive_refused(&control).await;
 }
