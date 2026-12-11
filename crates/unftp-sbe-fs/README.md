@@ -7,6 +7,7 @@
 [![Follow on Telegram](https://img.shields.io/badge/Follow%20on-Telegram-brightgreen.svg)](https://t.me/unftp)
 [![Downloads](https://img.shields.io/crates/d/unftp-sbe-fs.svg?logo=rust)](https://crates.io/crates/unftp-sbe-fs)
 [![GitHub Stars](https://img.shields.io/github/stars/Cloudinvoke/libunftp?style=flat)](https://github.com/Cloudinvoke/libunftp/stargazers)
+[![Ko-fi](https://img.shields.io/badge/donate-ko--fi-red)](https://ko-fi.com/hannesdejager)
 
 `unftp-sbe-fs` stores files on the local filesystem for a
 [libunftp](https://github.com/Cloudinvoke/libunftp) FTP server. It confines

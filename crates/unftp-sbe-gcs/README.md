@@ -7,6 +7,7 @@
 [![Follow on Telegram](https://img.shields.io/badge/Follow%20on-Telegram-brightgreen.svg)](https://t.me/unftp)
 [![Downloads](https://img.shields.io/crates/d/unftp-sbe-gcs.svg?logo=rust)](https://crates.io/crates/unftp-sbe-gcs)
 [![GitHub Stars](https://img.shields.io/github/stars/Cloudinvoke/libunftp?style=flat)](https://github.com/Cloudinvoke/libunftp/stargazers)
+[![Ko-fi](https://img.shields.io/badge/donate-ko--fi-red)](https://ko-fi.com/hannesdejager)
 
 A storage backend for [libunftp](https://github.com/Cloudinvoke/libunftp) that stores files
 in [Google Cloud Storage](https://cloud.google.com/storage). The example below uses workload

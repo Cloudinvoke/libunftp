@@ -7,6 +7,7 @@
 [![Follow on Telegram](https://img.shields.io/badge/Follow%20on-Telegram-brightgreen.svg)](https://t.me/unftp)
 [![Downloads](https://img.shields.io/crates/d/libunftp.svg?logo=rust)](https://crates.io/crates/libunftp)
 [![GitHub Stars](https://img.shields.io/github/stars/Cloudinvoke/libunftp?style=flat)](https://github.com/Cloudinvoke/libunftp/stargazers)
+[![Ko-fi](https://img.shields.io/badge/donate-ko--fi-red)](https://ko-fi.com/hannesdejager)
 
 When you need to FTP, but don't want to.
 
