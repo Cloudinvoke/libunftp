@@ -35,7 +35,10 @@ where
 {
     #[tracing_attributes::instrument]
     async fn handle(&self, args: CommandContext<Storage, User>) -> Result<Reply, ControlChanError> {
-        let mut feat_text = vec![" SIZE", " MDTM", " UTF8", " MLST", " MLSD", " EPSV"];
+        let mut feat_text = vec![" SIZE", " MDTM", " UTF8", " MLST", " MLSD"];
+        if self.active_passive_mode != ActivePassiveMode::ActiveOnly {
+            feat_text.push(" EPSV");
+        }
         if self.active_passive_mode != ActivePassiveMode::PassiveOnly {
             feat_text.push(" EPRT");
         }
