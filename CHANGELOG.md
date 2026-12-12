@@ -2,13 +2,25 @@
 
 ### Unreleased
 
-- [#655](https://github.com/Cloudinvoke/libunftp/issues/655) Support `EPSV` in pooled listener mode, on IPv4 and
+### libunftp 0.27.1
+
+- [#661](https://github.com/Cloudinvoke/libunftp/pull/661) Support `EPSV` in pooled listener mode, on IPv4 and
   IPv6 control connections, and list it in `FEAT` again. IPv6 clients of a pooled server can now open
   passive data connections.
-- `EPSV` is refused with `502` in active-only mode, as `PASV` is, and `FEAT` leaves it out there.
-- [#581](https://github.com/Cloudinvoke/libunftp/issues/581) Add `ServerBuilder::proxy_protocol_peer_filter`. In PROXY
+- `EPSV` is refused with `502` in active-only mode, as `PASV` is, and `FEAT` leaves it out there ([#661](https://github.com/Cloudinvoke/libunftp/pull/661)).
+- [#662](https://github.com/Cloudinvoke/libunftp/pull/662) Add `ServerBuilder::proxy_protocol_peer_filter`. In PROXY
   protocol mode it decides from each accepted connection's peer address, before anything is read, whether the
   connection is served. Refused connections are logged and closed, so their PROXY header is never trusted.
+
+  **Action required for PROXY protocol deployments:** upgrading alone does not restrict peers.
+  Configure `proxy_protocol_peer_filter` to allow only trusted proxy TCP source addresses, or
+  enforce equivalent network access restrictions. Untrusted peers that can reach the listener
+  can claim arbitrary client addresses, affecting IP-based authentication and failed-login controls.
+  Allowing every loopback peer does not isolate the proxy from other local processes. For same-host
+  isolation, use exact source endpoints reserved by the proxy or OS-level access restrictions.
+- Verify that rejected PROXY peers are closed even when they send no bytes.
+- Pass the selected crypto provider explicitly to rustls client-certificate verifier builders
+  ([#662](https://github.com/Cloudinvoke/libunftp/pull/662)).
 
 ### libunftp 0.27.0
 
