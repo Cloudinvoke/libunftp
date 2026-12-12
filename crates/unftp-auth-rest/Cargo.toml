@@ -1,6 +1,6 @@
 [package]
 name = "unftp-auth-rest"
-version = "0.3.2"
+version = "0.3.3"
 description = "HTTP credential authentication and account lookup for libunftp"
 authors = [
     "Agoston Horvath <ahorvath@bol.com>",
