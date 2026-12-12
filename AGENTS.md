@@ -320,6 +320,17 @@ Follow `RELEASE-CHECKLIST.md`.
 
 For a release:
 
+- Update dependencies before final validation and publication. Run `cargo upgrade` (from
+  `cargo-edit`) at the workspace root to apply compatible dependency requirement updates across
+  the workspace, and review the manifest and lockfile changes. A release request authorizes
+  these dependency updates; do not omit them to keep the release narrowly scoped.
+- `cargo upgrade --dry-run` is an inspection step, not a substitute for applying updates.
+  After updating, run it again and account for any remaining compatible updates. Preserve
+  intentional pins or compatibility constraints only with a concrete reason, recorded in the
+  release handoff. Do not silently skip an available update or introduce a breaking dependency
+  upgrade without reviewing its API, toolchain, and platform impact.
+- Run the required release checks against the updated dependency set before publishing. Include
+  the dependency updates and any intentionally deferred updates with their reasons in the handoff.
 - Update the affected crate versions.
 - For pre-1.0 releases (`0.y.z` with `y > 0`), increment `z` for backwards-compatible
   changes, including additive features; increment `y` for breaking changes. This follows Cargo's
