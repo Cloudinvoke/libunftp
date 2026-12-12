@@ -2,6 +2,25 @@
 
 ### Unreleased
 
+### unftp-auth-pam 0.4.0
+
+- Replace `pam` with `nonstick2` to remove the unmaintained `users` dependency
+  and its audit findings without dropping macOS support. Upgrading `pam` alone
+  would have retained `users` and broken macOS builds
+  ([#663](https://github.com/Cloudinvoke/libunftp/pull/663)).
+- **BREAKING:** direct callers of `PamAuthenticator::authenticate` must run it
+  within a Tokio runtime. Native PAM transactions now run on blocking workers
+  so slow system or directory authentication does not stall the async server.
+  Applications using libunftp's Tokio server already satisfy this requirement
+  ([#663](https://github.com/Cloudinvoke/libunftp/pull/663)).
+- Preserve both password and account-policy checks so locked or expired accounts
+  and required password changes remain rejected. Add native PAM and real FTP/FTPS
+  coverage, including same-connection retries and exact-byte transfers, to catch
+  regressions when changing wrappers
+  ([#663](https://github.com/Cloudinvoke/libunftp/pull/663)).
+- Exclude credentials from authentication tracing to prevent passwords appearing
+  in instrumented calls ([#663](https://github.com/Cloudinvoke/libunftp/pull/663)).
+
 ### libunftp 0.27.1
 
 - [#661](https://github.com/Cloudinvoke/libunftp/pull/661) Support `EPSV` in pooled listener mode, on IPv4 and
