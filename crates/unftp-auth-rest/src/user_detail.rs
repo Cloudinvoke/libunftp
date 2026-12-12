@@ -55,6 +55,13 @@ pub struct RestUserDetailProvider<User> {
     decode: Box<Decoder<User>>,
 }
 
+/// Maps a successful HTTP response to the application's user details.
+///
+/// The callback receives the original authenticated principal and the complete response body
+/// after the provider checks the HTTP status and body size. It can use the principal to select
+/// the matching account from a response that contains multiple records. Keeping this mapping
+/// in the callback lets applications own their account schema and report lookup or decoding
+/// failures through [`UserDetailError`]. The same callback can be used by concurrent logins.
 type Decoder<User> = dyn Fn(&Principal, &[u8]) -> Result<User, UserDetailError> + Send + Sync;
 
 // Keep RFC 3986 unreserved characters in ordinary usernames so existing paths such as

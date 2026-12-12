@@ -3,8 +3,10 @@
 
 use hyper::header::{AUTHORIZATION, HeaderValue};
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    net::{TcpListener, TcpStream},
+};
 use unftp_auth_rest::{RestUserDetailProviderBuilder, RestUserDetailProviderConfigError};
 use unftp_core::auth::{DefaultUser, Principal, UserDetailError, UserDetailProvider};
 
