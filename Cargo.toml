@@ -107,5 +107,8 @@ rustls = { version = "0.23.48", default-features = false }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 unftp-sbe-fs = { path = "crates/unftp-sbe-fs" }
 
+[target.'cfg(target_family = "unix")'.dev-dependencies]
+unftp-auth-pam = { path = "crates/unftp-auth-pam" }
+
 [lints]
 workspace = true

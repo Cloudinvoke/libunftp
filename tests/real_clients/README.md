@@ -47,6 +47,7 @@ that would hide which client was tested.
 | Test | Scenarios | Regression it detects |
 | --- | --- | --- |
 | `curl_transfers` | Plain EPSV, PASV, EPRT, PORT; explicit TLS 1.2, TLS 1.3 and defaults; PROT P with required reuse; PROT C; active/passive CCC with both protections | Data socket setup and TLS resumption must still work after the control stream becomes plaintext. Every successful download must equal the original bytes. |
+| `python_pam_authentication` | Disposable PAM account: wrong password (530), valid login (230), download exact bytes (226), and NOOP after rejection/success | Verifies the PAM conversation and password reach the native PAM stack through FTP, and a rejected login leaves the connection usable. Requires the separate PAM fixture below. |
 | `python_commands` | Plain/TLS upload, append, REST download, LIST/MLSD/MLST/NLST, rename, delete, MKD/RMD, SIZE/MDTM, active/passive; CCC with clear data | Exercises a full filesystem lifecycle and Python's strict TLS `unwrap()`. Checks listing names, MLST framing and missing-path rejection, size, resumed bytes and post-CCC PBSZ/PROT (503) and AUTH TLS (534). |
 | `python_timestamp_ranges` | Synthetic out-of-range, epoch and pre-epoch metadata through MDTM, LIST, MLST and MLSD | Checks Python sees permanent MDTM rejection (550), can continue on the same control connection, and receives the LIST placeholder and omitted `modify` fact only for the unavailable timestamp. Uses a backend fixture because filesystem timestamp limits vary by platform. |
 | `python_help_site` | `HELP SITE` before and after login, `HELP SITE <NAME>`, the `SITE HELP` alias, an unknown name, then a custom SITE command | Checks that Python's multiline reply parser accepts the indented listing and detail replies, receives 530 before login and 502 for an unknown name, and can keep using the control connection. |
@@ -118,3 +119,28 @@ and TLS-library versions, and inspect the protocol trace. A timeout, process
 crash, TLS alert, unexpected FTP reply, and content mismatch are different
 failures. Do not replace a specific reply/content assertion with a generic
 exit-code check or suppress an SSL EOF error to make a client pass.
+
+## PAM authentication fixture
+
+`python_pam_authentication` additionally needs a configured PAM service and a
+disposable password account. Run it separately from `make test-interop`, using
+this Linux container fixture (Docker required):
+
+```sh
+docker build -t libunftp-pam-test - < tests/real_clients/pam.Dockerfile
+docker run --rm -v "$PWD:/work" -v libunftp-pam-target:/work/target \
+  -v libunftp-pam-cargo:/usr/local/cargo libunftp-pam-test \
+  cargo test --test pam python_pam_authentication -- --ignored --nocapture
+```
+
+The fixture installs PAM and libclang, creates only a container-local test
+account, and configures `pam_unix` for password and account checks. It sets
+`UNFTP_PAM_SERVICE`, `UNFTP_PAM_USERNAME`, and `UNFTP_PAM_PASSWORD` for the test;
+when using an existing test host, supply these explicitly. Never use production
+credentials. The test passes credentials through the environment rather than
+printing them in command arguments. The container runs as root so PAM can
+read its disposable shadow database. It does not alter host PAM configuration.
+
+The PAM case lives in the separate `pam` test binary because the general
+interoperability job has no PAM account fixture. `make test-interop` continues
+to run the general client suite without needing a PAM account.
