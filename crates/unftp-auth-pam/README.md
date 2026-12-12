@@ -14,10 +14,11 @@ against [PAM](https://en.wikipedia.org/wiki/Pluggable_authentication_module).
 
 ## Usage
 
-This crate is for Unix systems. It retains `pam` 0.7 because 0.8 does not compile
-on macOS (upstream enum/binding and environment cleanup errors). Using different
-versions per target also fails Cargo resolution: their `pam-sys` dependencies
-both declare `links = "pam"`.
+This crate uses [nonstick2](https://docs.rs/nonstick2) to authenticate against the
+host's PAM implementation on Unix systems. It checks both the password and PAM
+account policy, rejecting expired accounts and required password changes. It
+does not open a PAM session or change the process user. Native PAM calls run on
+Tokio blocking workers; call the authenticator within a Tokio runtime.
 
 Install the PAM development libraries when building it, and
 configure a PAM service on the server host. Pass that service name to
