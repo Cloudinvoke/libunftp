@@ -1676,4 +1676,28 @@ mod tests {
         let reply = proxy_greeting_with_filter(|_| false).await;
         assert!(reply.is_empty(), "refused peer was served: {:?}", String::from_utf8_lossy(&reply));
     }
+
+    #[cfg(feature = "proxy_protocol")]
+    #[tokio::test(flavor = "current_thread")]
+    async fn proxy_peer_filter_rejects_before_client_sends_bytes() {
+        use tokio::io::AsyncReadExt;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = builder().proxy_protocol_mode(2121).proxy_protocol_peer_filter(|_| false).build().unwrap();
+        let task = tokio::spawn(server.listen_with_listener(listener));
+        let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+
+        // Keep the write side open without sending a PROXY header: rejection must not
+        // depend on receiving bytes or on the client closing its connection.
+        let mut buf = [0u8; 1];
+        let result = tokio::time::timeout(Duration::from_secs(5), client.read(&mut buf)).await;
+        task.abort();
+        let _ = task.await;
+        match result {
+            Ok(Ok(0)) => {}
+            Ok(Err(error)) if error.kind() == std::io::ErrorKind::ConnectionReset => {}
+            other => panic!("expected immediate closure without a greeting, got {other:?}"),
+        }
+    }
 }
