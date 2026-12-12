@@ -1,5 +1,21 @@
 //! [`Authenticator`] implementation that authenticates against [`PAM`].
 //!
+//! Use the host's PAM policy so applications can authenticate FTP users against
+//! their existing system or directory accounts without copying credentials into
+//! a separate FTP-specific user database.
+//!
+//! nonstick2 replaces the old `pam` wrapper to remove its unmaintained `users`
+//! dependency and associated audit findings ([issue #650]). Merely upgrading
+//! `pam` to 0.8 retained `users` and broke macOS builds. The replacement keeps
+//! native PAM authentication and account policy while allowing the backend to
+//! build on macOS as well as Linux.
+//!
+//! This backend verifies identity for libunftp's user-detail and storage layers;
+//! it does not perform an operating-system login. In particular, it does not
+//! open a PAM session, change the process user, or install a login environment.
+//!
+//! [issue #650]: https://github.com/Cloudinvoke/libunftp/issues/650
+//!
 //! [`Authenticator`]: unftp_core::auth::Authenticator
 //! [`PAM`]: https://en.wikipedia.org/wiki/Pluggable_authentication_module
 

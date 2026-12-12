@@ -20,6 +20,13 @@ account policy, rejecting expired accounts and required password changes. It
 does not open a PAM session or change the process user. Native PAM calls run on
 Tokio blocking workers; call the authenticator within a Tokio runtime.
 
+The switch from `pam` to nonstick2 removes the unmaintained `users` dependency
+and the audit findings reported in [issue #650](https://github.com/Cloudinvoke/libunftp/issues/650).
+Upgrading `pam` to 0.8 would have retained `users` and broken macOS builds, so
+changing wrappers lets us address that dependency without dropping macOS support.
+PAM remains the native authentication mechanism; this is not a pure-Rust PAM
+implementation or a change to the existing static-binary packaging constraints.
+
 Install the PAM development libraries when building it, and
 configure a PAM service on the server host. Pass that service name to
 [`PamAuthenticator::new`](https://docs.rs/unftp-auth-pam/latest/unftp_auth_pam/struct.PamAuthenticator.html#method.new),

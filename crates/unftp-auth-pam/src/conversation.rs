@@ -1,4 +1,20 @@
-//! Non-interactive FTP username/password responses for native PAM conversations.
+//! Adapt credentials already collected by FTP to PAM's request/response interface.
+//!
+//! FTP supplies a username and password through `USER` and `PASS` before this
+//! backend calls PAM. PAM modules, however, obtain credentials by issuing
+//! conversation prompts. Moving from `pam` to nonstick2 removed the old wrapper's
+//! built-in password handler, so this module provides that bridge explicitly.
+//!
+//! Preserve the existing single-password behavior: answer visible prompts with
+//! the username and masked prompts with the password. Use the prompt style,
+//! rather than its text, because PAM modules can localize their messages. This
+//! is not an interactive terminal conversation and does not implement additional
+//! authentication factors or password-change dialogues.
+//!
+//! Keeping these responses separate from the transaction lifecycle makes the
+//! credential-handling policy reviewable and testable without a configured PAM
+//! service. The adapter stays private because it is an implementation detail of
+//! FTP authentication, not a general-purpose PAM conversation API.
 
 use nonstick2::{ConversationAdapter, Result};
 use std::ffi::{OsStr, OsString};
