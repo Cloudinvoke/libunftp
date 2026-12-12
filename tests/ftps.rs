@@ -7,6 +7,7 @@ mod common;
 use libunftp::ServerBuilder;
 use libunftp::options::{ActivePassiveMode, FtpsSessionReuse, TlsFlags};
 use rustls::client::Resumption;
+use rustls::crypto::CryptoProvider;
 use rustls::pki_types::{CertificateDer, ServerName, pem::PemObject};
 use rustls::{ClientConfig, ClientConnection, RootCertStore, SupportedProtocolVersion};
 use std::io::{Read, Write};
@@ -35,12 +36,27 @@ async fn start_server() -> common::TestServer {
     common::TestServer::serve(root, server).await
 }
 
+/// The crypto provider the server uses too (see `src/server/tls.rs`).
+fn crypto_provider() -> Arc<CryptoProvider> {
+    #[cfg(feature = "aws_lc_rs")]
+    let provider = rustls::crypto::aws_lc_rs::default_provider();
+    #[cfg(all(not(feature = "aws_lc_rs"), feature = "ring"))]
+    let provider = rustls::crypto::ring::default_provider();
+    Arc::new(provider)
+}
+
 fn client_config() -> Arc<ClientConfig> {
     let mut roots = RootCertStore::empty();
     for cert in CertificateDer::pem_file_iter(CA).unwrap() {
         roots.add(cert.unwrap()).unwrap();
     }
-    Arc::new(ClientConfig::builder().with_root_certificates(roots).with_no_client_auth())
+    Arc::new(
+        ClientConfig::builder_with_provider(crypto_provider())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth(),
+    )
 }
 
 /// Reads one reply line, one byte at a time so that nothing after the line is consumed.
@@ -146,7 +162,9 @@ fn client_config_for(versions: &[&'static SupportedProtocolVersion], resume: boo
     for cert in CertificateDer::pem_file_iter(CA).unwrap() {
         roots.add(cert.unwrap()).unwrap();
     }
-    let mut config = ClientConfig::builder_with_protocol_versions(versions)
+    let mut config = ClientConfig::builder_with_provider(crypto_provider())
+        .with_protocol_versions(versions)
+        .unwrap()
         .with_root_certificates(roots)
         .with_no_client_auth();
     config.resumption = if resume { Resumption::in_memory_sessions(32) } else { Resumption::disabled() };
