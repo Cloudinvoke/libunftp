@@ -136,14 +136,16 @@ pub fn new_config<P: AsRef<Path>>(
     let certs: Vec<CertificateDer> = load_certs(certs_file)?;
     let privkey: PrivateKeyDer = load_private_key(key_file)?;
 
+    let provider = Arc::new(crypto_impl::default_provider());
+
     let client_auther = match client_auth {
         FtpsClientAuth::Off => Ok(WebPkiClientVerifier::no_client_auth()),
         FtpsClientAuth::Request => {
-            let builder: ClientCertVerifierBuilder = WebPkiClientVerifier::builder(Arc::new(root_cert_store(trust_store)?));
+            let builder: ClientCertVerifierBuilder = WebPkiClientVerifier::builder_with_provider(Arc::new(root_cert_store(trust_store)?), provider.clone());
             builder.allow_unauthenticated().build()
         }
         FtpsClientAuth::Require => {
-            let builder: ClientCertVerifierBuilder = WebPkiClientVerifier::builder(Arc::new(root_cert_store(trust_store)?));
+            let builder: ClientCertVerifierBuilder = WebPkiClientVerifier::builder_with_provider(Arc::new(root_cert_store(trust_store)?), provider.clone());
             builder.build()
         }
     }
@@ -157,7 +159,6 @@ pub fn new_config<P: AsRef<Path>>(
         versions.push(&TLS13)
     }
 
-    let provider = Arc::new(crypto_impl::default_provider());
     let mut config = ServerConfig::builder_with_provider(provider)
         .with_protocol_versions(&versions)
         .map_err(ConfigError::RustlsInit)?
