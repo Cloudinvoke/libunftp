@@ -2,6 +2,20 @@
 
 ### Unreleased
 
+- Add `RestUserDetailProvider` to `unftp-auth-rest` so applications can fetch account
+  settings such as home directories and enabled status from an HTTP API after login
+  credentials are validated. It works with any authenticator. A caller-supplied
+  decoder maps the response into the application's `UserDetail`, keeping the
+  account schema and policy in the application.
+- Reuse HTTP connections across account lookups, encode usernames in request URLs,
+  and allow service credentials in request headers with redacted values in
+  diagnostics. A five-second request deadline and a 1 MiB response-size limit
+  protect logins from slow or oversized responses. Both limits are configurable.
+  HTTP 404 means the account is missing, and other non-success statuses fail the
+  lookup before decoding the response.
+- Add a runnable `rest_user_detail` example that shows how account settings can
+  enable or disable new FTP sessions without restarting the server.
+
 ### unftp-auth-pam 0.4.0
 
 - Replace `pam` with `nonstick2` to remove the unmaintained `users` dependency

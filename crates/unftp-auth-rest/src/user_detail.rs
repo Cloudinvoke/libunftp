@@ -1,5 +1,27 @@
-//! HTTP lookup belongs here so applications can share request and failure handling while
-//! retaining control over account schemas and authorization policy.
+//! HTTP account lookup after authentication.
+//!
+//! A [`UserDetailProvider`] turns an authenticated [`Principal`] into the account settings
+//! the FTP server needs for the session. Keeping this lookup separate lets applications use
+//! an existing authenticator while managing settings such as account status or home directory
+//! in an HTTP service. New sessions pick up those settings without a server restart.
+//!
+//! Build a [`RestUserDetailProvider`] with [`RestUserDetailProviderBuilder`] and register it
+//! with [`ServerBuilder::user_detail_provider`]. Set the endpoint to a prefix such as
+//! `https://accounts.example/users/`. For the username `alice`, the provider sends
+//! `GET /users/alice`. It percent-encodes the username before appending it to the prefix.
+//! If the service requires credentials, use HTTPS and set its request headers with
+//! [`RestUserDetailProviderBuilder::with_header`].
+//!
+//! The decoder passed to [`RestUserDetailProviderBuilder::build`] receives the original
+//! principal and the response bytes. It converts the service's response to the application's
+//! [`UserDetail`], so each application can choose its own schema and account policy.
+//!
+//! The provider reuses its HTTP client across logins and limits request time and body size.
+//! This keeps a slow or oversized response from tying up a login indefinitely. HTTP 404
+//! becomes [`UserDetailError::UserNotFound`]. Other non-2xx responses fail the lookup, and
+//! only successful responses within the limits reach the decoder.
+//!
+//! [`ServerBuilder::user_detail_provider`]: https://docs.rs/libunftp/latest/libunftp/struct.ServerBuilder.html#method.user_detail_provider
 
 use async_trait::async_trait;
 use http_body_util::{BodyExt, Empty, LengthLimitError, Limited};

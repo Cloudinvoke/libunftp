@@ -1,10 +1,24 @@
-//! This crate provides a [libunftp](https://crates.io/crates/libunftp) `Authenticator`
-//! implementation that authenticates by calling a JSON REST API. Configure a [`Builder`] with
-//! the request URL, placeholders, a JSON Pointer into the response, and a regular expression
-//! for the accepted value.
+//! HTTP credential authentication and account lookup for [libunftp].
 //!
-//! Use [`RestUserDetailProvider`] to fetch account settings after any authenticator returns a
-//! principal. The provider has its own endpoint and lets the application decode its own schema.
+//! - Use [`RestAuthenticator`] when a REST API decides whether to accept FTP credentials.
+//!   Configure the request with [`Builder`] and use a JSON Pointer and regular expression to
+//!   identify a successful response. Register it with [`ServerBuilder::authenticator`].
+//! - Use [`RestUserDetailProvider`] when an HTTP service supplies settings for an authenticated
+//!   account. Configure the endpoint and a decoder with [`RestUserDetailProviderBuilder`], then
+//!   register it with [`ServerBuilder::user_detail_provider`]. The decoder converts the service's
+//!   response into your application's [`UserDetail`](unftp_core::auth::UserDetail).
+//!
+//! Configure the two independently so credential validation and account settings can come from
+//! different services. For example, pair an LDAP authenticator with the HTTP lookup to manage
+//! account status and home directories through an account API.
+//!
+//! See the [REST authentication example] and the [HTTP account lookup example] for runnable setups.
+//!
+//! [libunftp]: https://crates.io/crates/libunftp
+//! [`ServerBuilder::authenticator`]: https://docs.rs/libunftp/latest/libunftp/struct.ServerBuilder.html#method.authenticator
+//! [`ServerBuilder::user_detail_provider`]: https://docs.rs/libunftp/latest/libunftp/struct.ServerBuilder.html#method.user_detail_provider
+//! [REST authentication example]: https://github.com/Cloudinvoke/libunftp/blob/master/crates/unftp-auth-rest/examples/rest.rs
+//! [HTTP account lookup example]: https://github.com/Cloudinvoke/libunftp/blob/master/crates/unftp-auth-rest/examples/rest_user_detail.rs
 
 mod user_detail;
 
