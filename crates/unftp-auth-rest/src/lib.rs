@@ -3,12 +3,17 @@
 //! the request URL, placeholders, a JSON Pointer into the response, and a regular expression
 //! for the accepted value.
 //!
+//! Use [`RestUserDetailProvider`] to fetch account settings after any authenticator returns a
+//! principal. The provider has its own endpoint and lets the application decode its own schema.
+
+mod user_detail;
+
+pub use user_detail::{RestUserDetailProvider, RestUserDetailProviderBuilder, RestUserDetailProviderConfigError};
 
 use async_trait::async_trait;
 use http_body_util::BodyExt;
 use hyper::{Method, Request, http::uri::InvalidUri};
-use hyper_util::client::legacy::Client;
-use hyper_util::rt::TokioExecutor;
+use hyper_util::{client::legacy::Client, rt::TokioExecutor};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use regex::Regex;
 use serde_json::{Value, json};

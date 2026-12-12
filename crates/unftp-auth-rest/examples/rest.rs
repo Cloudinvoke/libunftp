@@ -1,8 +1,7 @@
 //! Shows how to use the REST authenticator
 
 use libunftp::ServerBuilder;
-use std::env;
-use std::sync::Arc;
+use std::{env, sync::Arc};
 use unftp_auth_rest::{Builder, RestAuthenticator};
 use unftp_sbe_fs::Filesystem;
 
