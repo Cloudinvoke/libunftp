@@ -136,6 +136,24 @@ an FTP client or its documented interface. Examples that need external services,
 platform capabilities must be checked with those prerequisites where available; report each
 example you could not run and the missing prerequisite. Compilation alone is not a runtime check.
 
+### Intent and rationale
+
+- Always document **why** a change exists, not only what the code does. Capture the
+  problem being solved, the intended outcome, and the constraints that explain the
+  chosen approach in nearby code comments or rustdoc.
+- When introducing a module, explain why it needs to exist, the responsibility it
+  owns, and why that responsibility belongs there. A module description that only
+  restates its name or implementation is insufficient.
+- When adding or replacing a dependency, record the motivation and relevant
+  alternatives or compatibility constraints. Explain why a straightforward upgrade
+  or the previous dependency could not meet the intent when that drove the choice.
+- Keep the rationale close to the decision so future maintainers can preserve it
+  during refactoring. Explain non-obvious behavior and policy; do not substitute
+  line-by-line narration for intent.
+- Apply the same standard to changelogs and release notes: explain why each change
+  matters and the behavior or benefit it is intended to deliver. A crate/version
+  bump or a list of changed files alone is not an adequate release explanation.
+
 ### Async code
 
 - The runtime is Tokio.
@@ -340,6 +358,8 @@ For a release:
 - When releasing `unftp-core` APIs, update its version and affected dependants.
 - Search for old version strings, including `html_root_url` and documentation examples.
 - Update the relevant changelog entries.
+- Explain the intent and user benefit in changelogs and release notes, following
+  the intent-and-rationale guidance above.
 - When updating changelogs or release notes, look up the associated merged GitHub pull requests
   (PRs/MRs) and link entries to them where available, following the existing `[#123](https://github.com/Cloudinvoke/libunftp/pull/123)` style.
   Verify the association using GitHub metadata or commit history; do not invent PR numbers.
