@@ -1,7 +1,7 @@
 [package]
 name = "unftp-auth-rest"
 version = "0.3.2"
-description = "An authentication back-end for libunftp that consumes an HTTP API to authenticate"
+description = "An authentication back-end for libunftp that consumes an HTTP API to authenticate ang get user detail"
 authors = [
     "Agoston Horvath <ahorvath@bol.com>",
     "Dávid Kosztka <dkosztka@bol.com>",
@@ -22,12 +22,16 @@ async-trait.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
 hyper-rustls.workspace = true
-hyper-util.workspace = true
+hyper-util = { workspace = true, features = ["client-legacy", "http1", "tokio"] }
 unftp-core.workspace = true
 percent-encoding.workspace = true
+# Select the same default TLS provider as hyper-rustls when an embedding application
+# enables both rustls providers but has not installed a process-wide default.
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs"] }
 rustls-webpki.workspace = true
 regex = "1.13.2"
 serde_json.workspace = true
+thiserror.workspace = true
 tokio = { workspace = true, features = ["rt", "net", "sync", "io-util", "time"] }
 tracing.workspace = true
 tracing-attributes.workspace = true
