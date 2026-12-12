@@ -24,13 +24,12 @@ unftp-core.workspace = true
 tracing.workspace = true
 tracing-attributes.workspace = true
 
-# pam 0.8 does not compile on macOS; mixing target-specific versions also
-# conflicts because both pam-sys versions declare links = "pam".
 [target.'cfg(target_family = "unix")'.dependencies]
-pam-auth = { package = "pam", version = "0.7.0" }
+nonstick2 = "0.1.5"
+tokio = { workspace = true, features = ["rt"] }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["macros"] }
+tokio = { workspace = true, features = ["macros", "time"] }
 
 [lints]
 workspace = true

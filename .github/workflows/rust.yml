@@ -38,6 +38,19 @@ jobs:
       - name: Run interoperability tests
         run: cargo test --test real_clients -- --ignored --nocapture
 
+  pam:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v3
+      - name: Build disposable PAM fixture
+        run: docker build -t libunftp-pam-test - < tests/real_clients/pam.Dockerfile
+      - name: Test native PAM and FTP integration
+        run: |
+          docker run --rm -v "$PWD:/work" -v pam-target:/work/target \
+            -e RUSTFLAGS=-Dwarnings libunftp-pam-test sh -c \
+            'cargo test -p unftp-auth-pam -- --include-ignored && cargo test --test pam -- --ignored --nocapture'
+
   format:
     runs-on: ubuntu-latest
     if: ${{ github.ref != 'refs/heads/master' }}
