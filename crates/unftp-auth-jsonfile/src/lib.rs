@@ -186,7 +186,7 @@ enum Credentials {
 }
 
 /// This structure implements the libunftp `Authenticator` trait
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct JsonFileAuthenticator {
     credentials_map: HashMap<String, UserCreds>,
 }
@@ -345,7 +345,7 @@ impl JsonFileAuthenticator {
 
 #[async_trait]
 impl Authenticator for JsonFileAuthenticator {
-    #[tracing_attributes::instrument]
+    #[tracing_attributes::instrument(skip_all)]
     async fn authenticate(&self, username: &str, creds: &unftp_core::auth::Credentials) -> Result<Principal, AuthenticationError> {
         let res = if let Some(actual_creds) = self.credentials_map.get(username) {
             let client_cert = &actual_creds.client_cert;
@@ -797,5 +797,13 @@ mod test {
                 .username,
             "dean"
         );
+    }
+}
+
+// Server builders and downstream tracing may format the authenticator. Omit
+// stored credential maps and request templates, not just the login arguments.
+impl std::fmt::Debug for JsonFileAuthenticator {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JsonFileAuthenticator").finish_non_exhaustive()
     }
 }
