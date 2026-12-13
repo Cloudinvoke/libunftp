@@ -37,7 +37,7 @@ use unftp_core::auth::{AuthenticationError, Authenticator, Credentials, Principa
 /// implementation that authenticates by consuming a JSON REST API.
 ///
 /// [`Authenticator`]: unftp_core::auth::Authenticator
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct RestAuthenticator {
     username_placeholder: String,
     password_placeholder: String,
@@ -51,7 +51,7 @@ pub struct RestAuthenticator {
 }
 
 /// Used to build the [`RestAuthenticator`]
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct Builder {
     username_placeholder: String,
     password_placeholder: String,
@@ -244,7 +244,7 @@ impl TrimQuotes for String {
 
 #[async_trait]
 impl Authenticator for RestAuthenticator {
-    #[tracing_attributes::instrument]
+    #[tracing_attributes::instrument(skip_all)]
     async fn authenticate(&self, username: &str, creds: &Credentials) -> Result<Principal, AuthenticationError> {
         let username_url = utf8_percent_encode(username, NON_ALPHANUMERIC).collect::<String>();
         let password = creds.password.as_ref().ok_or(AuthenticationError::BadPassword)?.as_ref();
@@ -340,5 +340,20 @@ impl From<hyper::Error> for RestError {
 impl From<serde_json::error::Error> for RestError {
     fn from(e: serde_json::error::Error) -> Self {
         Self::JsonDeserializationError(e)
+    }
+}
+
+// Server builders and downstream tracing may format the authenticator. Omit
+// stored credential maps and request templates, not just the login arguments.
+impl std::fmt::Debug for RestAuthenticator {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RestAuthenticator").finish_non_exhaustive()
+    }
+}
+
+// Templates can include service tokens before any login is attempted.
+impl std::fmt::Debug for Builder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Builder").finish_non_exhaustive()
     }
 }
