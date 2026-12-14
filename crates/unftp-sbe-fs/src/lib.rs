@@ -106,20 +106,13 @@ impl<User: UserDetail> StorageBackend<User> for Filesystem {
 
     #[tracing_attributes::instrument]
     async fn metadata<P: AsRef<Path> + Send + Debug>(&self, _user: &User, path: P) -> Result<Self::Metadata> {
+        // Describe the file that RETR would serve. Links that dangle or leave the root fail here,
+        // just as `open` refuses them. `list` keeps showing links as links.
         let path = strip_prefixes(path.as_ref());
-        let fs_meta = cap_fs::symlink_metadata(self.root_fd.clone(), &path)
+        let fs_meta = cap_fs::metadata(self.root_fd.clone(), &path)
             .await
             .map_err(|_| Error::from(ErrorKind::PermanentFileNotAvailable))?;
-        let target = if fs_meta.is_symlink() {
-            Some(
-                self.root_fd
-                    .read_link_contents(path)
-                    .map_err(|e| Error::new(ErrorKind::PermanentFileNotAvailable, e))?,
-            )
-        } else {
-            None
-        };
-        Ok(Meta { inner: fs_meta, target })
+        Ok(Meta { inner: fs_meta, target: None })
     }
 
     #[allow(clippy::type_complexity)]

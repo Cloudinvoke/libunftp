@@ -64,6 +64,58 @@ fn fs_list() {
     assert_eq!(my_fileinfo.metadata.modified().unwrap(), meta.modified().unwrap());
 }
 
+/// A root with `hello.txt` (11 bytes) and `subdir`, links to both, a dangling link, and a link to
+/// a file outside the root. Returns the root and the directory holding it.
+#[cfg(unix)]
+fn root_with_symlinks() -> (tempfile::TempDir, PathBuf) {
+    use std::os::unix::fs::symlink;
+
+    let outer = tempfile::tempdir().unwrap();
+    let root = outer.path().join("root");
+    std::fs::create_dir_all(root.join("subdir")).unwrap();
+    std::fs::write(root.join("hello.txt"), b"hello world").unwrap();
+    std::fs::write(outer.path().join("outside.txt"), b"outside").unwrap();
+    symlink("hello.txt", root.join("link_to_file")).unwrap();
+    symlink("subdir", root.join("link_to_dir")).unwrap();
+    symlink("missing.txt", root.join("dangling")).unwrap();
+    symlink("../outside.txt", root.join("escaping")).unwrap();
+    (outer, root)
+}
+
+#[cfg(unix)]
+#[test]
+fn fs_metadata_follows_symlinks_inside_the_root() {
+    let (_outer, root) = root_with_symlinks();
+    let fs = Filesystem::new(&root).unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+
+    let file = rt.block_on(fs.metadata(&DefaultUser {}, "link_to_file")).unwrap();
+    assert!(file.is_file());
+    assert!(!file.is_symlink());
+    assert_eq!(file.len(), 11);
+
+    let dir = rt.block_on(fs.metadata(&DefaultUser {}, "link_to_dir")).unwrap();
+    assert!(dir.is_dir());
+
+    for link in ["dangling", "escaping"] {
+        let err = rt.block_on(fs.metadata(&DefaultUser {}, link)).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::PermanentFileNotAvailable, "{link}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn fs_list_still_shows_symlinks_as_links() {
+    let (_outer, root) = root_with_symlinks();
+    let fs = Filesystem::new(&root).unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+
+    let listing = rt.block_on(fs.list(&DefaultUser {}, "/")).unwrap();
+    let link = listing.iter().find(|info| info.path == Path::new("link_to_file")).unwrap();
+    assert!(link.metadata.is_symlink());
+    assert_eq!(link.metadata.readlink(), Some(Path::new("hello.txt")));
+}
+
 #[test]
 fn fs_list_fmt() {
     // Create a temp directory and create some files in it
