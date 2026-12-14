@@ -436,25 +436,19 @@ mod mdtm {
         assert_eq!(r.timestamp(), expected);
     }
 
-    /// Get the modification time of a symlink
+    /// MDTM follows a symlink to the file it serves. Dangling links and links that escape the
+    /// root are unavailable.
     #[cfg(unix)]
     #[rstest]
-    #[case::relative(harness(), false)]
-    #[case::absolute(harness(), true)]
     #[awt]
     #[tokio::test]
-    async fn symlink(
-        #[case]
-        #[future]
-        harness: Harness,
-        #[case] absolute: bool,
-    ) {
-        // Create a filename in the ftp root that we will look for in the `LIST` output
-        let path = harness.root.join("link");
-        let target = if absolute { "/target" } else { "target" };
-        std::os::unix::fs::symlink(target, &path).unwrap();
-        let md = std::fs::symlink_metadata(&path).unwrap();
-        let modified = md.modified().unwrap();
+    async fn symlink(#[future] harness: Harness) {
+        let target = harness.root.join("target");
+        std::fs::File::create(&target).unwrap();
+        let modified = std::fs::metadata(&target).unwrap().modified().unwrap();
+        std::os::unix::fs::symlink("target", harness.root.join("link")).unwrap();
+        std::os::unix::fs::symlink("missing", harness.root.join("dangling")).unwrap();
+        std::os::unix::fs::symlink(&target, harness.root.join("absolute")).unwrap();
 
         let mut ftp_stream = FtpStream::connect(harness.addr).await.unwrap();
 
@@ -464,6 +458,10 @@ mod mdtm {
         let r = ftp_stream.mdtm("link").await.unwrap().unwrap();
         let expected = i64::try_from(modified.duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs()).unwrap();
         assert_eq!(r.timestamp(), expected);
+        for name in ["dangling", "absolute"] {
+            let error = ftp_stream.mdtm(name).await.unwrap_err().to_string();
+            assert!(error.contains("550 "), "{name}: {error}");
+        }
     }
 }
 
