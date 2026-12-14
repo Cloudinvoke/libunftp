@@ -130,6 +130,12 @@ pub async fn rename(root: Arc<cap_std::fs::Dir>, from: impl AsRef<Path>, to: imp
     asyncify(move || root.rename(from, &root, to)).await
 }
 
+/// Queries the file system metadata for a path, following symlinks that stay inside `root`.
+pub async fn metadata<P: AsRef<Path>>(root: Arc<cap_std::fs::Dir>, path: P) -> io::Result<cap_std::fs::Metadata> {
+    let path = path.as_ref().to_owned();
+    asyncify(move || root.metadata(path)).await
+}
+
 /// Queries the file system metadata for a path.
 pub async fn symlink_metadata<P: AsRef<Path>>(root: Arc<cap_std::fs::Dir>, path: P) -> io::Result<cap_std::fs::Metadata> {
     let path = path.as_ref().to_owned();
