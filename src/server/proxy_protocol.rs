@@ -1,7 +1,6 @@
 use crate::server::switchboard::SocketAddrPair;
 use bytes::Bytes;
 use proxy_protocol::{ParseError, ProxyHeader, parse, version1::ProxyAddresses};
-use std::net::{SocketAddr, SocketAddrV4};
 use std::time::Duration;
 use thiserror::Error;
 use tokio::io::AsyncReadExt;
@@ -28,8 +27,6 @@ enum ProxyError {
     #[cfg(feature = "proxy_protocol")]
     #[error("proxy protocol parse error")]
     DecodeError(#[from] ParseError),
-    #[error("only IPv4 is supported")]
-    IPv4Required,
     #[error("unsupported proxy protocol version")]
     UnsupportedVersion,
     #[error("error reading from stream")]
@@ -120,34 +117,32 @@ async fn read_proxy_header_within(limit: Duration, tcp_stream: &mut tokio::net::
 #[tracing_attributes::instrument]
 pub(super) fn spawn_proxy_header_parsing(logger: slog::Logger, mut tcp_stream: tokio::net::TcpStream, tx: Sender<ProxyHeaderReceived>) {
     tokio::spawn(async move {
-        match read_proxy_header_within(HEADER_TIMEOUT, &mut tcp_stream).await {
+        // Preserve the original endpoints for authentication and passive data matching,
+        // independently of the address family the proxy uses to connect to us.
+        let connection = match read_proxy_header_within(HEADER_TIMEOUT, &mut tcp_stream).await {
             Ok(ProxyHeader::Version1 {
                 addresses: ProxyAddresses::Ipv4 { source, destination },
-            }) => {
-                if let Err(e) = tx
-                    .send(ProxyHeaderReceived(
-                        SocketAddrPair {
-                            source: SocketAddr::V4(SocketAddrV4::new(*source.ip(), source.port())),
-                            destination: SocketAddr::V4(SocketAddrV4::new(*destination.ip(), destination.port())),
-                        },
-                        tcp_stream,
-                    ))
-                    .await
-                {
-                    slog::warn!(logger, "proxy protocol unable to send to channel: {:?}", e)
-                };
-            }
+            }) => SocketAddrPair {
+                source: source.into(),
+                destination: destination.into(),
+            },
             Ok(ProxyHeader::Version1 {
-                addresses: ProxyAddresses::Ipv6 { .. },
-            }) => {
-                slog::warn!(logger, "proxy protocol decode error: {:?}", ProxyError::IPv4Required);
-            }
+                addresses: ProxyAddresses::Ipv6 { source, destination },
+            }) => SocketAddrPair {
+                source: source.into(),
+                destination: destination.into(),
+            },
             Ok(_) => {
                 slog::warn!(logger, "proxy protocol decode error: {:?}", ProxyError::UnsupportedVersion);
+                return;
             }
             Err(e) => {
                 slog::warn!(logger, "proxy protocol read error: {:?}", e);
+                return;
             }
+        };
+        if let Err(e) = tx.send(ProxyHeaderReceived(connection, tcp_stream)).await {
+            slog::warn!(logger, "proxy protocol unable to send to channel: {:?}", e);
         }
     });
 }
@@ -177,6 +172,36 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
 
         tokio::join!(listen_server(listener), connect_client(port))
+    }
+
+    #[tokio::test]
+    async fn forwards_original_endpoints_for_tcp4_and_tcp6() {
+        for (header, source, destination) in [
+            ("PROXY TCP4 192.0.2.10 192.0.2.20 40000 2121\r\n", "192.0.2.10:40000", "192.0.2.20:2121"),
+            (
+                "PROXY TCP6 2001:db8::10 2001:db8::20 40000 2121\r\n",
+                "[2001:db8::10]:40000",
+                "[2001:db8::20]:2121",
+            ),
+            (
+                "PROXY TCP6 2001:0db8:0000:0000:0000:0000:0000:0010 2001:0db8:0000:0000:0000:0000:0000:0020 65535 65534\r\n",
+                "[2001:db8::10]:65535",
+                "[2001:db8::20]:65534",
+            ),
+        ] {
+            let (server, mut client) = get_connected_tcp_streams().await;
+            let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+            let logger = slog::Logger::root(slog::Discard, slog::o!());
+            super::spawn_proxy_header_parsing(logger, server, tx);
+            client.write_all(header.as_bytes()).await.unwrap();
+
+            let super::ProxyHeaderReceived(pair, _) = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+                .await
+                .expect("timed out waiting for header dispatch")
+                .unwrap_or_else(|| panic!("header was dropped: {header:?}"));
+            assert_eq!(pair.source, source.parse().unwrap());
+            assert_eq!(pair.destination, destination.parse().unwrap());
+        }
     }
 
     #[tokio::test]

@@ -42,11 +42,15 @@ crashed with SIGSEGV in active CCC during development; selecting Homebrew curl
 resolved it. This is an explicit executable choice, not an automatic fallback
 that would hide which client was tested.
 
+The PROXY protocol scenario requires IPv6 loopback and the `proxy_protocol`
+feature, which is enabled by default.
+
 ## Coverage and why the assertions matter
 
 | Test | Scenarios | Regression it detects |
 | --- | --- | --- |
 | `curl_transfers` | Plain EPSV, PASV, EPRT, PORT; explicit TLS 1.2, TLS 1.3 and defaults; PROT P with required reuse; PROT C; active/passive CCC with both protections | Data socket setup and TLS resumption must still work after the control stream becomes plaintext. Every successful download must equal the original bytes. |
+| `curl_epsv_through_tcp6_proxy` | IPv6 control and EPSV data connections through relays that send PROXY v1 TCP6 headers to libunftp over IPv4 | Verifies a real IPv6 client can follow the 229 reply through the proxy and receive the exact file bytes and a 226 completion reply. |
 | `python_pam_authentication` | Plain FTP and FTPS: wrong password, unknown user, locked/expired account, and required password change (530); same-connection recovery (230); denied unauthenticated download; listing, upload and exact-byte downloads (226) | Verifies both PAM authentication and account policy, transaction cleanup after rejection, and transfer permissions through a real client. Runs in the dedicated PAM CI job with the fixture below. |
 | `python_commands` | Plain/TLS upload, append, REST download, LIST/MLSD/MLST/NLST, rename, delete, MKD/RMD, SIZE/MDTM, active/passive; CCC with clear data | Exercises a full filesystem lifecycle and Python's strict TLS `unwrap()`. Checks listing names, MLST framing and missing-path rejection, size, resumed bytes and post-CCC PBSZ/PROT (503) and AUTH TLS (534). |
 | `python_symlink_transfers` | APPE, RETR, SIZE and MDTM through filesystem symlinks (Unix) | APPE must use the target's size to preserve all existing bytes. RETR through both names must return the original bytes plus the append, SIZE and MDTM must describe the target, and both metadata commands must reply 550 for dangling links or targets outside the root. |
@@ -78,10 +82,16 @@ not a skipped test or a claim that wget resumes TLS 1.3 successfully.
 
 ## Harness design
 
-Each test uses `tests/common.rs` to hold an OS-assigned control listener open
+Most tests use `tests/common.rs` to hold an OS-assigned control listener open
 before accepting connections. Passive listeners also use port 0. Independent
 temporary storage roots allow concurrent tests without port or file collisions.
 The current-thread Tokio runtime stays responsive while subprocesses run.
+
+The TCP6 proxy fixture holds two ephemeral IPv6 listeners for curl and relays
+their connections to a single IPv4 backend listener. The raw socket tests in
+`tests/proxy_protocol.rs` can independently vary the addresses in each header
+to verify that libunftp rejects a mismatched source and preserves the EPSV
+reservation for the matching client.
 
 The runner drains stdout/stderr concurrently to avoid pipe-buffer deadlocks.
 Each command has a 30-second deadline; timeout kills and reaps the child and
