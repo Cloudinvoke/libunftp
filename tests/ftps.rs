@@ -15,7 +15,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use unftp_sbe_fs::Filesystem;
 
 const CERTS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/resources/ftps/server.pem");
@@ -250,6 +250,17 @@ impl FtpsControlClient {
         assert!(reply.starts_with("229"), "EPSV reply: {reply:?}");
         let port = reply.split('|').nth(3).expect("EPSV port").parse().unwrap();
         SocketAddr::new(self.stream.peer_addr().unwrap().ip(), port)
+    }
+
+    /// Sends `PASV` or `EPSV` and returns the data address.
+    fn passive(&mut self, command: &str) -> SocketAddr {
+        if command == "PASV" { self.pasv() } else { self.epsv() }
+    }
+
+    /// Writes `text` as is, for pipelining several commands in one write.
+    fn send(&mut self, text: &str) {
+        let mut channel = rustls::Stream::new(&mut self.tls, &mut self.stream);
+        channel.write_all(text.as_bytes()).unwrap();
     }
 
     fn stor(&mut self, filename: &str, data: &[u8], data_config: Arc<ClientConfig>) -> String {
@@ -684,6 +695,46 @@ async fn data_tls_requirement_covers_setup_transfers_and_downgrades() {
     }
 }
 
+/// Starts an FTPS server whose root holds `listed.txt`, to check which `PROT` level a `LIST` uses.
+async fn start_listing_server(requirement: libunftp::options::FtpsRequired) -> (TempRoot, SocketAddr) {
+    let root = TempRoot::new("prot_at_transfer");
+    std::fs::write(root.0.join("listed.txt"), b"x").unwrap();
+    let path = root.0.clone();
+    let server = ServerBuilder::new(Box::new(move || Filesystem::new(path.clone()).unwrap()))
+        .ftps(CERTS, KEY)
+        .ftps_required(libunftp::options::FtpsRequired::None, requirement)
+        .build()
+        .unwrap();
+    (root, start_ephemeral_server(server).await)
+}
+
+/// Opens a data connection to a legacy passive port and returns once the server has taken it.
+/// The server stops listening on the port at that point, so a new connection is refused.
+fn connect_data(addr: SocketAddr) -> TcpStream {
+    let data = TcpStream::connect(addr).unwrap();
+    data.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while TcpStream::connect_timeout(&addr, Duration::from_secs(1)).is_ok() {
+        assert!(Instant::now() < deadline, "the server is still listening on {addr}");
+    }
+    data
+}
+
+/// Reads a listing from the data connection, over TLS when `tls` is given.
+fn read_listing(mut data: TcpStream, tls: Option<Arc<ClientConfig>>) -> String {
+    let mut listing = Vec::new();
+    match tls {
+        Some(config) => {
+            let mut conn = ClientConnection::new(config, ServerName::try_from("localhost").unwrap()).unwrap();
+            let _ = rustls::Stream::new(&mut conn, &mut data).read_to_end(&mut listing);
+        }
+        None => {
+            let _ = data.read_to_end(&mut listing);
+        }
+    }
+    String::from_utf8_lossy(&listing).into_owned()
+}
+
 /// Data-channel protection follows the `PROT` level in force when the transfer command is sent,
 /// not when the client opens the data connection.
 #[tokio::test(flavor = "current_thread")]
@@ -691,31 +742,63 @@ async fn data_tls_follows_prot_at_transfer_time_not_at_connect_time() {
     use libunftp::options::FtpsRequired;
 
     for requirement in [FtpsRequired::All, FtpsRequired::None] {
-        let root = TempRoot::new("prot_at_transfer");
-        std::fs::write(root.0.join("listed.txt"), b"x").unwrap();
-        let path = root.0.clone();
-        let server = ServerBuilder::new(Box::new(move || Filesystem::new(path.clone()).unwrap()))
-            .ftps(CERTS, KEY)
-            .ftps_required(FtpsRequired::None, requirement)
-            .build()
-            .unwrap();
-        let addr = start_ephemeral_server(server).await;
+        let (_root, addr) = start_listing_server(requirement).await;
         tokio::task::spawn_blocking(move || {
             for passive in ["PASV", "EPSV"] {
                 let mut client = FtpsControlClient::connect_and_login(&addr.to_string(), client_config());
-                let data_addr = if passive == "PASV" { client.pasv() } else { client.epsv() };
+                let data_addr = client.passive(passive);
                 assert!(client.cmd("PROT C").starts_with("200"));
-                let mut data_tcp = TcpStream::connect(data_addr).unwrap();
-                data_tcp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-                // Give the server time to accept the data connection while PROT C is in force.
-                std::thread::sleep(Duration::from_millis(200));
+                let data = connect_data(data_addr);
                 assert!(client.cmd("PROT P").starts_with("200"));
                 assert!(client.cmd("LIST").starts_with("150"), "{requirement:?} {passive}");
+                let listing = read_listing(data, Some(client.config.clone()));
+                assert!(listing.contains("listed.txt"), "{requirement:?} {passive}: LIST was not sent over TLS");
+                assert!(client.read_reply().starts_with("226"), "{requirement:?} {passive}");
+            }
+        })
+        .await
+        .unwrap();
+    }
+}
 
-                let mut data_tls = ClientConnection::new(client.config.clone(), ServerName::try_from("localhost").unwrap()).unwrap();
-                let mut listing = Vec::new();
-                let _ = rustls::Stream::new(&mut data_tls, &mut data_tcp).read_to_end(&mut listing);
-                let listing = String::from_utf8_lossy(&listing);
+/// A data connection opened under `PROT P` carries a transfer sent under `PROT C` in plaintext.
+#[tokio::test(flavor = "current_thread")]
+async fn data_tls_off_at_transfer_time_on_a_connection_opened_under_prot_p() {
+    use libunftp::options::FtpsRequired;
+
+    let (_root, addr) = start_listing_server(FtpsRequired::None).await;
+    tokio::task::spawn_blocking(move || {
+        for passive in ["PASV", "EPSV"] {
+            let mut client = FtpsControlClient::connect_and_login(&addr.to_string(), client_config());
+            let data_addr = client.passive(passive);
+            let data = connect_data(data_addr);
+            assert!(client.cmd("PROT C").starts_with("200"));
+            assert!(client.cmd("LIST").starts_with("150"), "{passive}");
+            let listing = read_listing(data, None);
+            assert!(listing.contains("listed.txt"), "{passive}: LIST was not sent in plaintext");
+            assert!(client.read_reply().starts_with("226"), "{passive}");
+        }
+    })
+    .await
+    .unwrap();
+}
+
+/// A `PROT C` pipelined right after `LIST` does not change the protection of that transfer.
+#[tokio::test(flavor = "current_thread")]
+async fn pipelined_prot_c_after_list_keeps_the_transfer_protected() {
+    use libunftp::options::FtpsRequired;
+
+    for requirement in [FtpsRequired::All, FtpsRequired::None] {
+        let (_root, addr) = start_listing_server(requirement).await;
+        tokio::task::spawn_blocking(move || {
+            for passive in ["PASV", "EPSV"] {
+                let mut client = FtpsControlClient::connect_and_login(&addr.to_string(), client_config());
+                let data_addr = client.passive(passive);
+                let data = connect_data(data_addr);
+                client.send("LIST\r\nPROT C\r\n");
+                assert!(client.read_reply().starts_with("150"), "{requirement:?} {passive}");
+                assert!(client.read_reply().starts_with("200"), "{requirement:?} {passive}");
+                let listing = read_listing(data, Some(client.config.clone()));
                 assert!(listing.contains("listed.txt"), "{requirement:?} {passive}: LIST was not sent over TLS");
                 assert!(client.read_reply().starts_with("226"), "{requirement:?} {passive}");
             }
