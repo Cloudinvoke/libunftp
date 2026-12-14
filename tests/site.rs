@@ -143,6 +143,7 @@ async fn test_feat_advertises_custom_site_commands() {
         "211-Extensions supported:\r\n \
          EPSV\r\n \
          MDTM\r\n \
+         MFMT\r\n \
          MLSD\r\n \
          MLST\r\n \
          REST STREAM\r\n \
@@ -170,6 +171,7 @@ async fn test_feat_without_custom_site_commands() {
         "211-Extensions supported:\r\n \
          EPSV\r\n \
          MDTM\r\n \
+         MFMT\r\n \
          MLSD\r\n \
          MLST\r\n \
          REST STREAM\r\n \

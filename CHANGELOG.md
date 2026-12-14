@@ -2,6 +2,7 @@
 
 ### Unreleased
 
+- Add the `MFMT` command, which sets the modification time of a file so backup and sync clients can keep source timestamps after upload. Storage backends opt in with the new `FEATURE_MFMT` flag and `StorageBackend::set_modified`. The default method returns `CommandNotImplemented`, so external backends keep compiling, and the server only advertises and accepts `MFMT` for backends that set the flag. `unftp-sbe-fs` supports it ([#623](https://github.com/Cloudinvoke/libunftp/issues/623)).
 - Use the `PROT` level in force when a transfer command is sent, not when the client opens the data connection. A client could open it after `PROT C` and send `PROT P` before the transfer, getting a plaintext transfer where TLS is required ([#632](https://github.com/Cloudinvoke/libunftp/issues/632)).
 
 ### unftp-auth-rest 0.3.3
