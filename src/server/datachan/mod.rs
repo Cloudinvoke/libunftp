@@ -437,7 +437,21 @@ where
                         .map(|component| component.as_os_str().to_string_lossy())
                         .unwrap_or("unknown".into());
 
-                    let facts_str = crate::server::controlchan::commands::mlst::format_facts(&file_info.metadata);
+                    // MLSD describes a symlink by what it points to, like MLST. A link whose target
+                    // is unavailable (dangling or outside the root) is left out, as MLST answers 550
+                    // for it, without failing the rest of the listing.
+                    let metadata = if file_info.metadata.is_symlink() {
+                        match self.storage.metadata((*self.user).as_ref().unwrap(), path.join(filename.as_ref())).await {
+                            Ok(target) => target,
+                            Err(err) => {
+                                slog::debug!(self.logger, "MLSD: leaving out symlink {:?} with an unavailable target: {}", filename, err);
+                                continue;
+                            }
+                        }
+                    } else {
+                        file_info.metadata
+                    };
+                    let facts_str = crate::server::controlchan::commands::mlst::format_facts(&metadata);
                     let line = format!("{} {}", facts_str, filename);
                     buffer.push_str(&line);
                     buffer.push_str("\r\n");
