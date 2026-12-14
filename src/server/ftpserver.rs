@@ -823,6 +823,10 @@ where
     /// the PROXY protocol
     /// (<https://www.haproxy.org/download/1.8/doc/proxy-protocol.txt>).
     ///
+    /// libunftp accepts `TCP4` and `TCP6` PROXY protocol v1 headers. The header preserves the original
+    /// client address for authentication and passive data matching, even when an IPv6 client
+    /// connects through a proxy that forwards over IPv4. IPv6 clients use EPSV for passive transfers.
+    ///
     /// Configure your proxy to enable PROXY protocol encoding for
     /// control and data external listening ports, forwarding these
     /// connections to the libunFTP listening port in proxy protocol
@@ -1634,7 +1638,7 @@ mod tests {
     /// Start a PROXY protocol server on a prebound loopback listener with `filter`, send one
     /// control connection with a PROXY header and return what the server answered.
     #[cfg(feature = "proxy_protocol")]
-    async fn proxy_greeting_with_filter(filter: impl Fn(SocketAddr) -> bool + Send + Sync + 'static) -> Vec<u8> {
+    async fn proxy_greeting_with_filter(header: &[u8], filter: impl Fn(SocketAddr) -> bool + Send + Sync + 'static) -> Vec<u8> {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1646,7 +1650,7 @@ mod tests {
         let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
         // A refused connection may be reset before or after this write; either way the server
         // must not answer it.
-        let _ = client.write_all(b"PROXY TCP4 192.0.2.7 192.0.2.1 40000 2121\r\n").await;
+        let _ = client.write_all(header).await;
         let mut reply = Vec::new();
         let mut buf = [0u8; 64];
         let read = tokio::time::timeout(Duration::from_secs(5), async {
@@ -1664,16 +1668,23 @@ mod tests {
     }
 
     #[cfg(feature = "proxy_protocol")]
+    const TCP6_TEST_HEADER: &[u8] = b"PROXY TCP6 2001:db8::7 2001:db8::1 40000 2121\r\n";
+
+    #[cfg(feature = "proxy_protocol")]
     #[tokio::test]
     async fn proxy_peer_filter_allowing_the_peer_serves_it() {
-        let reply = proxy_greeting_with_filter(|peer| peer.ip().is_loopback()).await;
-        assert!(reply.starts_with(b"220"), "reply: {:?}", String::from_utf8_lossy(&reply));
+        for header in [b"PROXY TCP4 192.0.2.7 192.0.2.1 40000 2121\r\n".as_slice(), TCP6_TEST_HEADER] {
+            let reply = proxy_greeting_with_filter(header, |peer| peer.ip().is_loopback()).await;
+            assert!(reply.starts_with(b"220"), "reply: {:?}", String::from_utf8_lossy(&reply));
+        }
     }
 
     #[cfg(feature = "proxy_protocol")]
     #[tokio::test]
     async fn proxy_peer_filter_refusing_the_peer_closes_it_unserved() {
-        let reply = proxy_greeting_with_filter(|_| false).await;
+        // The claimed address would pass this filter, but the socket peer must be checked.
+        let claimed_ip: std::net::IpAddr = "2001:db8::7".parse().unwrap();
+        let reply = proxy_greeting_with_filter(TCP6_TEST_HEADER, move |peer| peer.ip() == claimed_ip).await;
         assert!(reply.is_empty(), "refused peer was served: {:?}", String::from_utf8_lossy(&reply));
     }
 

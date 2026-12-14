@@ -122,6 +122,68 @@ async fn curl_transfers() {
     }
 }
 
+// Forward one IPv6 client connection to libunftp's IPv4 listener. Both the control and
+// data relays send the original endpoints, as a TCP proxy would, before forwarding FTP.
+#[cfg(feature = "proxy_protocol")]
+async fn forward_with_tcp6_header(listener: tokio::net::TcpListener, backend: std::net::SocketAddr) -> std::io::Result<()> {
+    use tokio::io::AsyncWriteExt;
+
+    let (mut client, source) = listener.accept().await?;
+    let destination = client.local_addr()?;
+    let mut server = tokio::net::TcpStream::connect(backend).await?;
+    let header = format!("PROXY TCP6 {} {} {} {}\r\n", source.ip(), destination.ip(), source.port(), destination.port());
+    server.write_all(header.as_bytes()).await?;
+    tokio::io::copy_bidirectional(&mut client, &mut server).await?;
+    Ok(())
+}
+
+#[cfg(feature = "proxy_protocol")]
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires curl with FTP support and IPv6 loopback"]
+async fn curl_epsv_through_tcp6_proxy() {
+    use libunftp::ServerBuilder;
+    use tokio::net::TcpListener;
+    use unftp_sbe_fs::Filesystem;
+
+    let proxy_control = TcpListener::bind("[::1]:0").await.unwrap();
+    let control_addr = proxy_control.local_addr().unwrap();
+    // The switchboard chooses below the upper bound. Hold its one usable port open in the relay.
+    let (proxy_data, data_port, passive_ports) = loop {
+        let listener = TcpListener::bind("[::1]:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        if let Some(end) = port.checked_add(1) {
+            break (listener, port, port..=end);
+        }
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let backend = listener.local_addr().unwrap();
+    let root = common::TempRoot::new();
+    std::fs::write(root.0.join("payload"), CONTENT).unwrap();
+    let storage_root = root.0.clone();
+    let server = ServerBuilder::new(Box::new(move || Filesystem::new(storage_root.clone()).unwrap()))
+        .proxy_protocol_mode(control_addr.port())
+        .passive_ports(passive_ports)
+        .proxy_protocol_peer_filter(|peer| peer.is_ipv4() && peer.ip().is_loopback())
+        .build()
+        .unwrap();
+    let server_task = tokio::spawn(server.listen_with_listener(listener));
+
+    let url = format!("ftp://{control_addr}/payload");
+    let args = ["--disable", "--verbose", "--noproxy", "*", "--user", "anonymous:test", &url];
+    let (output, relays) = tokio::join!(
+        run("curl", &args),
+        tokio::time::timeout(Duration::from_secs(30), async {
+            tokio::try_join!(forward_with_tcp6_header(proxy_control, backend), forward_with_tcp6_header(proxy_data, backend))
+        })
+    );
+    server_task.abort();
+    relays.expect("proxy relays did not finish").expect("proxy relay failed");
+    assert_eq!(output.stdout, CONTENT.as_bytes());
+    let trace = String::from_utf8_lossy(&output.stderr);
+    assert!(trace.contains(&format!("< 229 Entering Extended Passive Mode (|||{data_port}|)")), "{trace}");
+    assert!(trace.contains("< 226 "), "{trace}");
+}
+
 #[tokio::test(flavor = "current_thread")]
 #[ignore = "requires Python 3 with ssl support"]
 async fn python_commands() {
