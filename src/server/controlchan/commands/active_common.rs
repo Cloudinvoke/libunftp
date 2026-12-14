@@ -2,7 +2,7 @@
 
 use crate::{
     auth::UserDetail,
-    server::{ControlChanMsg, chancomms::DataChanCmd, session::SharedSession},
+    server::{ControlChanMsg, chancomms::DataChanRequest, session::SharedSession},
     storage::{Metadata, StorageBackend},
 };
 use tokio::sync::mpsc::{Receiver, Sender, channel};
@@ -16,7 +16,7 @@ where
     S: StorageBackend<U> + 'static,
     S::Metadata: Metadata,
 {
-    let (cmd_tx, cmd_rx): (Sender<DataChanCmd>, Receiver<DataChanCmd>) = channel(1);
+    let (cmd_tx, cmd_rx): (Sender<DataChanRequest>, Receiver<DataChanRequest>) = channel(1);
     let (data_abort_tx, data_abort_rx): (Sender<()>, Receiver<()>) = channel(1);
 
     let mut session = session.lock().await;
