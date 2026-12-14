@@ -9,7 +9,7 @@ use crate::{
     auth::UserDetail,
     server::{
         ReplyCode,
-        chancomms::DataChanCmd,
+        chancomms::{DataChanCmd, DataChanRequest},
         controlchan::{
             Reply,
             command::Command,
@@ -45,8 +45,12 @@ where
         let logger = args.logger;
         match session.data_cmd_tx.take() {
             Some(tx) => {
+                let request = DataChanRequest {
+                    command: cmd,
+                    data_tls: session.data_tls,
+                };
                 tokio::spawn(async move {
-                    if let Err(err) = tx.send(cmd).await {
+                    if let Err(err) = tx.send(request).await {
                         slog::warn!(logger, "RETR: could not notify data channel to respond with RETR. {}", err);
                     }
                 });

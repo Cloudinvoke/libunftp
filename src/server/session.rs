@@ -4,7 +4,7 @@
 use super::{chancomms::ControlChanMsg, tls::FtpsConfig};
 use crate::metrics;
 use crate::options::FtpsSessionReuse;
-use crate::server::chancomms::DataChanCmd;
+use crate::server::chancomms::DataChanRequest;
 use crate::server::failed_logins::FailedLoginsCache;
 use crate::server::ftpserver::options::SharedBinder;
 use crate::server::switchboard::SocketAddrPair;
@@ -100,9 +100,9 @@ where
     // The storage back-end instance.
     pub storage: Arc<Storage>,
     // The control loop uses this to send commands to the data loop
-    pub data_cmd_tx: Option<Sender<DataChanCmd>>,
+    pub data_cmd_tx: Option<Sender<DataChanRequest>>,
     // The data loop uses this receive messages from the control loop
-    pub data_cmd_rx: Option<Receiver<DataChanCmd>>,
+    pub data_cmd_rx: Option<Receiver<DataChanRequest>>,
     // The control loop uses this to ask the data loop to exit.
     pub data_abort_tx: Option<Sender<()>>,
     // The data loop listens to this so it can know when to exit.

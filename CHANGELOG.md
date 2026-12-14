@@ -2,6 +2,8 @@
 
 ### Unreleased
 
+- Use the `PROT` level in force when a transfer command is sent, not when the client opens the data connection. A client could open it after `PROT C` and send `PROT P` before the transfer, getting a plaintext transfer where TLS is required ([#632](https://github.com/Cloudinvoke/libunftp/issues/632)).
+
 ### unftp-auth-rest 0.3.3
 
 - Add `RestUserDetailProvider` to `unftp-auth-rest` so applications can fetch account

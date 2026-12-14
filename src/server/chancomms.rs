@@ -50,6 +50,17 @@ pub enum DataChanCmd {
     },
 }
 
+/// A transfer command for the data channel, with the protection level the client had set when it sent the command.
+///
+/// The data channel must use this level rather than the one in force when the client connected:
+/// a client could otherwise connect after `PROT C` and switch back to `PROT P` before the transfer.
+#[derive(PartialEq, Eq, Debug)]
+pub struct DataChanRequest {
+    pub command: DataChanCmd,
+    /// Whether the transfer must use TLS (`PROT P`).
+    pub data_tls: bool,
+}
+
 impl DataChanCmd {
     /// Returns the path the command pertains to
     pub fn path(&self) -> Option<String> {

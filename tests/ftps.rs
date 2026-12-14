@@ -245,6 +245,13 @@ impl FtpsControlClient {
         parse_pasv(&reply)
     }
 
+    fn epsv(&mut self) -> SocketAddr {
+        let reply = self.cmd("EPSV");
+        assert!(reply.starts_with("229"), "EPSV reply: {reply:?}");
+        let port = reply.split('|').nth(3).expect("EPSV port").parse().unwrap();
+        SocketAddr::new(self.stream.peer_addr().unwrap().ip(), port)
+    }
+
     fn stor(&mut self, filename: &str, data: &[u8], data_config: Arc<ClientConfig>) -> String {
         let data_addr = self.pasv();
         let mut data_tcp = TcpStream::connect(data_addr).unwrap();
@@ -670,6 +677,47 @@ async fn data_tls_requirement_covers_setup_transfers_and_downgrades() {
                     data.read_to_end(&mut Vec::new()).unwrap();
                     assert!(client.read_reply().starts_with("226"));
                 }
+            }
+        })
+        .await
+        .unwrap();
+    }
+}
+
+/// Data-channel protection follows the `PROT` level in force when the transfer command is sent,
+/// not when the client opens the data connection.
+#[tokio::test(flavor = "current_thread")]
+async fn data_tls_follows_prot_at_transfer_time_not_at_connect_time() {
+    use libunftp::options::FtpsRequired;
+
+    for requirement in [FtpsRequired::All, FtpsRequired::None] {
+        let root = TempRoot::new("prot_at_transfer");
+        std::fs::write(root.0.join("listed.txt"), b"x").unwrap();
+        let path = root.0.clone();
+        let server = ServerBuilder::new(Box::new(move || Filesystem::new(path.clone()).unwrap()))
+            .ftps(CERTS, KEY)
+            .ftps_required(FtpsRequired::None, requirement)
+            .build()
+            .unwrap();
+        let addr = start_ephemeral_server(server).await;
+        tokio::task::spawn_blocking(move || {
+            for passive in ["PASV", "EPSV"] {
+                let mut client = FtpsControlClient::connect_and_login(&addr.to_string(), client_config());
+                let data_addr = if passive == "PASV" { client.pasv() } else { client.epsv() };
+                assert!(client.cmd("PROT C").starts_with("200"));
+                let mut data_tcp = TcpStream::connect(data_addr).unwrap();
+                data_tcp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                // Give the server time to accept the data connection while PROT C is in force.
+                std::thread::sleep(Duration::from_millis(200));
+                assert!(client.cmd("PROT P").starts_with("200"));
+                assert!(client.cmd("LIST").starts_with("150"), "{requirement:?} {passive}");
+
+                let mut data_tls = ClientConnection::new(client.config.clone(), ServerName::try_from("localhost").unwrap()).unwrap();
+                let mut listing = Vec::new();
+                let _ = rustls::Stream::new(&mut data_tls, &mut data_tcp).read_to_end(&mut listing);
+                let listing = String::from_utf8_lossy(&listing);
+                assert!(listing.contains("listed.txt"), "{requirement:?} {passive}: LIST was not sent over TLS");
+                assert!(client.read_reply().starts_with("226"), "{requirement:?} {passive}");
             }
         })
         .await

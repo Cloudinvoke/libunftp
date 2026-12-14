@@ -13,7 +13,7 @@ use self::{
     transport::{DataTlsPolicy, reader, report_tls_error, shutdown_writer, writer},
 };
 use super::{
-    chancomms::{ControlChanMsg, DataChanCmd, DataChanMsg},
+    chancomms::{ControlChanMsg, DataChanCmd, DataChanMsg, DataChanRequest},
     session::SharedSession,
     tls::FtpsConfig,
 };
@@ -43,7 +43,7 @@ where
     pub cwd: PathBuf,
     pub tls_policy: DataTlsPolicy,
     pub logger: slog::Logger,
-    pub data_cmd_rx: Option<Receiver<DataChanCmd>>,
+    pub data_cmd_rx: Option<Receiver<DataChanRequest>>,
     pub data_abort_rx: Option<Receiver<()>>,
 }
 
@@ -59,9 +59,12 @@ where
         let mut timeout_delay = Box::pin(tokio::time::sleep(std::time::Duration::from_secs(5 * 60)));
         // TODO: Use configured timeout
         tokio::select! {
-            Some(command) = data_cmd_rx.recv() => {
+            Some(request) = data_cmd_rx.recv() => {
+                if !request.data_tls {
+                    self.tls_policy.ftps_mode = FtpsConfig::Off;
+                }
                 let session = session_arc.lock().await;
-                self.handle_incoming(DataChanMsg::ExternalCommand(command), session.start_pos).await;
+                self.handle_incoming(DataChanMsg::ExternalCommand(request.command), session.start_pos).await;
             },
             Some(_) = data_abort_rx.recv() => {
                 self.handle_incoming(DataChanMsg::Abort, 0).await;
@@ -591,9 +594,9 @@ where
                 return;
             }
         };
-        let ftps_mode = if session.data_tls { session.ftps_config.clone() } else { FtpsConfig::Off };
+        // Whether TLS is used is decided per transfer command, in `execute`.
         let tls_policy = DataTlsPolicy {
-            ftps_mode,
+            ftps_mode: session.ftps_config.clone(),
             session_reuse: session.ftps_session_reuse,
             cmd_tls_established: session.cmd_tls.was_established(),
             control_cert_chain: session.cert_chain.clone(),
