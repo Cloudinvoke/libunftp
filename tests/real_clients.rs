@@ -135,6 +135,43 @@ async fn python_commands() {
     }
 }
 
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires Python 3 with ftplib"]
+async fn python_symlink_transfers() {
+    use std::{
+        fs::{File, FileTimes},
+        os::unix::fs::symlink,
+        path::Path,
+        time::UNIX_EPOCH,
+    };
+
+    let server = TestServer::start_with(|builder| builder.passive_ports(0..=0)).await;
+    let root = &server.root.0;
+    let target = root.join("payload");
+    std::fs::write(&target, b"hello world").unwrap();
+    // Give the target a different mtime from the link so MDTM must follow it.
+    File::options()
+        .write(true)
+        .open(&target)
+        .unwrap()
+        .set_times(FileTimes::new().set_modified(UNIX_EPOCH + Duration::from_secs(1_577_836_800)))
+        .unwrap();
+    symlink("payload", root.join("alias")).unwrap();
+    symlink("missing", root.join("dangling")).unwrap();
+
+    let outside = common::TempRoot::new();
+    std::fs::write(outside.0.join("outside.txt"), b"outside the FTP root").unwrap();
+    let relative_target = Path::new("..").join(outside.0.file_name().unwrap()).join("outside.txt");
+    symlink(relative_target, root.join("escaping")).unwrap();
+
+    run(
+        "python3",
+        &["-I", "-c", include_str!("real_clients/symlinks.py"), &server.addr.port().to_string()],
+    )
+    .await;
+}
+
 #[tokio::test(flavor = "current_thread")]
 #[ignore = "requires Python 3 with ftplib"]
 async fn python_empty_greeting() {
@@ -213,6 +250,28 @@ async fn python_timestamp_ranges() {
         &["-I", "-c", include_str!("real_clients/timestamps.py"), &server.addr.port().to_string()],
     )
     .await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires Python 3 with ftplib"]
+async fn python_symlink_rename() {
+    use std::{os::unix::fs::symlink, path::Path};
+
+    let server = TestServer::start_with(|builder| builder).await;
+    let root = &server.root.0;
+    std::fs::write(root.join("hello.txt"), "hello world").unwrap();
+    symlink("hello.txt", root.join("link_to_file")).unwrap();
+    symlink("missing", root.join("dangling")).unwrap();
+    symlink("..", root.join("up")).unwrap();
+    run(
+        "python3",
+        &["-I", "-c", include_str!("real_clients/symlink_rename.py"), &server.addr.port().to_string()],
+    )
+    .await;
+    assert_eq!(std::fs::read_link(root.join("renamed_file")).unwrap(), Path::new("hello.txt"));
+    assert_eq!(std::fs::read_link(root.join("renamed_dangling")).unwrap(), Path::new("missing"));
+    assert_eq!(std::fs::read_to_string(root.join("hello.txt")).unwrap(), "hello world");
 }
 
 #[tokio::test(flavor = "current_thread")]

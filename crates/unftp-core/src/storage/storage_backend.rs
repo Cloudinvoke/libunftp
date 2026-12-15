@@ -220,6 +220,15 @@ pub trait StorageBackend<User: UserDetail>: Send + Sync + Debug {
     /// [`Metadata`]: crate::storage::Metadata
     async fn metadata<P: AsRef<Path> + Send + Debug>(&self, user: &User, path: P) -> Result<Self::Metadata>;
 
+    /// Returns metadata for the entry at the path without following a final symbolic link, or an
+    /// error if the entry cannot be accessed.
+    ///
+    /// RNFR uses it, so a link can be renamed whether or not its target is available. The default
+    /// returns [`metadata`](StorageBackend::metadata), which suits backends without links.
+    async fn symlink_metadata<P: AsRef<Path> + Send + Debug>(&self, user: &User, path: P) -> Result<Self::Metadata> {
+        self.metadata(user, path).await
+    }
+
     /// Returns the lowercase hexadecimal MD5 digest for the file at `path`.
     ///
     /// Whether or not you want to implement the md5 method yourself,

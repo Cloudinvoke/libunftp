@@ -64,6 +64,124 @@ fn fs_list() {
     assert_eq!(my_fileinfo.metadata.modified().unwrap(), meta.modified().unwrap());
 }
 
+/// A root with `hello.txt` (11 bytes) and `subdir`, links to both, a dangling link, and a link to
+/// a file outside the root. Returns the root and the directory holding it.
+#[cfg(unix)]
+fn root_with_symlinks() -> (tempfile::TempDir, PathBuf) {
+    use std::os::unix::fs::symlink;
+
+    let outer = tempfile::tempdir().unwrap();
+    let root = outer.path().join("root");
+    std::fs::create_dir_all(root.join("subdir")).unwrap();
+    std::fs::write(root.join("hello.txt"), b"hello world").unwrap();
+    std::fs::write(outer.path().join("outside.txt"), b"outside").unwrap();
+    symlink("hello.txt", root.join("link_to_file")).unwrap();
+    symlink("subdir", root.join("link_to_dir")).unwrap();
+    symlink("missing.txt", root.join("dangling")).unwrap();
+    symlink("../outside.txt", root.join("escaping")).unwrap();
+    (outer, root)
+}
+
+#[cfg(unix)]
+#[test]
+fn fs_metadata_follows_symlinks_inside_the_root() {
+    let (_outer, root) = root_with_symlinks();
+    let fs = Filesystem::new(&root).unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+
+    let file = rt.block_on(fs.metadata(&DefaultUser {}, "link_to_file")).unwrap();
+    assert!(file.is_file());
+    assert!(!file.is_symlink());
+    assert_eq!(file.len(), 11);
+
+    let dir = rt.block_on(fs.metadata(&DefaultUser {}, "link_to_dir")).unwrap();
+    assert!(dir.is_dir());
+
+    for link in ["dangling", "escaping"] {
+        let err = rt.block_on(fs.metadata(&DefaultUser {}, link)).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::PermanentFileNotAvailable, "{link}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn fs_list_still_shows_symlinks_as_links() {
+    let (_outer, root) = root_with_symlinks();
+    let fs = Filesystem::new(&root).unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+
+    let listing = rt.block_on(fs.list(&DefaultUser {}, "/")).unwrap();
+    let link = listing.iter().find(|info| info.path == Path::new("link_to_file")).unwrap();
+    assert!(link.metadata.is_symlink());
+    assert_eq!(link.metadata.readlink(), Some(Path::new("hello.txt")));
+}
+
+#[cfg(unix)]
+#[test]
+fn fs_symlink_metadata_describes_the_link_itself() {
+    let (_outer, root) = root_with_symlinks();
+    let fs = Filesystem::new(&root).unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+
+    for link in ["link_to_file", "link_to_dir", "dangling", "escaping"] {
+        let meta = rt.block_on(fs.symlink_metadata(&DefaultUser {}, link)).unwrap();
+        assert!(meta.is_symlink(), "{link}");
+    }
+    assert!(rt.block_on(fs.symlink_metadata(&DefaultUser {}, "hello.txt")).unwrap().is_file());
+    let err = rt.block_on(fs.symlink_metadata(&DefaultUser {}, "missing.txt")).unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::PermanentFileNotAvailable);
+}
+
+/// Renaming a link moves the link and leaves its target as it was, whether the target is a file,
+/// a directory, missing, or outside the root.
+#[cfg(unix)]
+#[test]
+fn fs_rename_moves_symlinks_not_their_targets() {
+    let (outer, root) = root_with_symlinks();
+    let fs = Filesystem::new(&root).unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+
+    for (link, target) in [
+        ("link_to_file", "hello.txt"),
+        ("link_to_dir", "subdir"),
+        ("dangling", "missing.txt"),
+        ("escaping", "../outside.txt"),
+    ] {
+        let renamed = format!("renamed_{link}");
+        rt.block_on(fs.rename(&DefaultUser {}, link, renamed.as_str())).unwrap();
+        assert_eq!(std::fs::read_link(root.join(&renamed)).unwrap(), Path::new(target), "{link}");
+        std::fs::symlink_metadata(root.join(link)).expect_err(link);
+    }
+    assert_eq!(std::fs::read(root.join("hello.txt")).unwrap(), b"hello world");
+    assert!(root.join("subdir").is_dir());
+    assert_eq!(std::fs::read(outer.path().join("outside.txt")).unwrap(), b"outside");
+}
+
+/// Neither side of a rename may leave the root, including through a parent directory that is a
+/// link to outside it.
+#[cfg(unix)]
+#[test]
+fn fs_rename_stays_inside_the_root() {
+    let (outer, root) = root_with_symlinks();
+    std::os::unix::fs::symlink("..", root.join("up")).unwrap();
+    let fs = Filesystem::new(&root).unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+
+    for (from, to) in [
+        ("link_to_file", "up/moved"),
+        ("link_to_file", "../moved"),
+        ("up/outside.txt", "stolen"),
+        ("../outside.txt", "stolen"),
+    ] {
+        let err = rt.block_on(fs.rename(&DefaultUser {}, from, to)).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::PermanentFileNotAvailable, "{from} -> {to}");
+    }
+    assert!(std::fs::symlink_metadata(root.join("link_to_file")).unwrap().is_symlink());
+    assert!(outer.path().join("outside.txt").is_file());
+    assert!(!outer.path().join("moved").exists());
+    assert!(!root.join("stolen").exists());
+}
+
 #[test]
 fn fs_list_fmt() {
     // Create a temp directory and create some files in it
