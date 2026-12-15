@@ -252,6 +252,28 @@ async fn python_timestamp_ranges() {
     .await;
 }
 
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires Python 3 with ftplib"]
+async fn python_symlink_rename() {
+    use std::{os::unix::fs::symlink, path::Path};
+
+    let server = TestServer::start_with(|builder| builder).await;
+    let root = &server.root.0;
+    std::fs::write(root.join("hello.txt"), "hello world").unwrap();
+    symlink("hello.txt", root.join("link_to_file")).unwrap();
+    symlink("missing", root.join("dangling")).unwrap();
+    symlink("..", root.join("up")).unwrap();
+    run(
+        "python3",
+        &["-I", "-c", include_str!("real_clients/symlink_rename.py"), &server.addr.port().to_string()],
+    )
+    .await;
+    assert_eq!(std::fs::read_link(root.join("renamed_file")).unwrap(), Path::new("hello.txt"));
+    assert_eq!(std::fs::read_link(root.join("renamed_dangling")).unwrap(), Path::new("missing"));
+    assert_eq!(std::fs::read_to_string(root.join("hello.txt")).unwrap(), "hello world");
+}
+
 #[tokio::test(flavor = "current_thread")]
 #[ignore = "requires lftp with TLS support"]
 async fn lftp_transfers() {
