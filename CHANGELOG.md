@@ -2,6 +2,7 @@
 
 ### Unreleased
 
+- Rename a symbolic link with RNFR and RNTO in the filesystem back-end. The link moves and its target is left alone, including a link whose target is missing or outside the root, which RNFR used to refuse with 550. Renames still cannot reach outside the root. A new `StorageBackend::symlink_metadata` method lets RNFR check the entry itself; it defaults to `metadata`, so other back-ends are unchanged ([#672](https://github.com/Cloudinvoke/libunftp/issues/672)).
 - Use the `PROT` level in force when a transfer command is sent, not when the client opens the data connection. A client could open it after `PROT C` and send `PROT P` before the transfer, getting a plaintext transfer where TLS is required ([#632](https://github.com/Cloudinvoke/libunftp/issues/632)).
 
 ### unftp-auth-rest 0.3.3

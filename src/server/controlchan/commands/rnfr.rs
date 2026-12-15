@@ -49,7 +49,7 @@ where
 
         tokio::spawn(async move {
             let mut session = session.lock().await;
-            match storage.metadata((*user).as_ref().unwrap(), &path).await {
+            match storage.symlink_metadata((*user).as_ref().unwrap(), &path).await {
                 Ok(_) => {
                     session.rename_from = Some(path);
                     if let Err(err) = tx_success

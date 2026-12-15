@@ -3,6 +3,7 @@
 mod common;
 
 use std::os::unix::fs::symlink;
+use std::path::Path;
 use std::time::Duration;
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
@@ -101,6 +102,48 @@ async fn machine_listings_agree_on_symlink_targets() {
     let listing = client.listing("LIST").await;
     assert!(listing.contains(" link_to_file -> hello.txt\r\n"), "{listing}");
     assert!(listing.contains(" dangling -> missing\r\n"), "{listing}");
+}
+
+/// RNFR and RNTO rename a link as a directory entry, whatever its target, and its target stays as
+/// it was. Neither name may lead outside the root, including through a link to a parent directory.
+#[tokio::test(flavor = "current_thread")]
+async fn rnfr_rnto_rename_symlink_entries() {
+    let server = common::TestServer::start_with(|builder| builder).await;
+    let root = &server.root.0;
+    std::fs::write(root.join("hello.txt"), "hello world").unwrap();
+    std::fs::create_dir(root.join("subdir")).unwrap();
+    symlink("hello.txt", root.join("link_to_file")).unwrap();
+    symlink("subdir", root.join("link_to_dir")).unwrap();
+    symlink("missing", root.join("dangling")).unwrap();
+    symlink(root.join("hello.txt"), root.join("escaping")).unwrap();
+    symlink("..", root.join("up")).unwrap();
+    let mut client = Client::connect(&server).await;
+
+    for (link, target) in [
+        ("link_to_file", Path::new("hello.txt")),
+        ("link_to_dir", Path::new("subdir")),
+        ("dangling", Path::new("missing")),
+        ("escaping", root.join("hello.txt").as_path()),
+    ] {
+        let reply = client.command(&format!("RNFR {link}")).await;
+        assert!(reply.starts_with("350 "), "{link}: {reply}");
+        let reply = client.command(&format!("RNTO renamed_{link}")).await;
+        assert!(reply.starts_with("250 "), "{link}: {reply}");
+        assert_eq!(std::fs::read_link(root.join(format!("renamed_{link}"))).unwrap(), target, "{link}");
+    }
+    assert_eq!(std::fs::read_to_string(root.join("hello.txt")).unwrap(), "hello world");
+    assert!(root.join("subdir").is_dir());
+
+    for name in ["up/hello.txt", "../hello.txt"] {
+        let reply = client.command(&format!("RNFR {name}")).await;
+        assert!(reply.starts_with("550 "), "{name}: {reply}");
+    }
+    for name in ["up/moved", "../moved"] {
+        assert!(client.command("RNFR renamed_link_to_file").await.starts_with("350 "));
+        let reply = client.command(&format!("RNTO {name}")).await;
+        assert!(reply.starts_with("550 "), "{name}: {reply}");
+    }
+    assert!(std::fs::symlink_metadata(root.join("renamed_link_to_file")).unwrap().is_symlink());
 }
 
 /// A link whose name is not UTF-8 is looked up by that name, not by the UTF-8 form the
