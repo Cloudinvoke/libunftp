@@ -22,7 +22,7 @@ use crate::{
     metrics,
     storage::{Error, ErrorKind, Metadata, StorageBackend},
 };
-use std::{net::IpAddr, path::PathBuf, sync::Arc, time::Instant};
+use std::{ffi::OsStr, net::IpAddr, path::PathBuf, sync::Arc, time::Instant};
 use tokio::{
     io::AsyncWriteExt,
     net::TcpStream,
@@ -429,19 +429,20 @@ where
             Ok(files) => {
                 let mut buffer = String::new();
                 for file_info in files {
-                    let filename = file_info
+                    // The lookup below takes the name as stored; only the listing shows it as UTF-8.
+                    let name = file_info
                         .path
                         .as_path()
                         .components()
                         .next_back()
-                        .map(|component| component.as_os_str().to_string_lossy())
-                        .unwrap_or("unknown".into());
+                        .map_or(OsStr::new("unknown"), |component| component.as_os_str());
+                    let filename = name.to_string_lossy();
 
                     // MLSD describes a symlink by what it points to, like MLST. A link whose target
                     // is unavailable (dangling or outside the root) is left out, as MLST answers 550
                     // for it, without failing the rest of the listing.
                     let metadata = if file_info.metadata.is_symlink() {
-                        match self.storage.metadata((*self.user).as_ref().unwrap(), path.join(filename.as_ref())).await {
+                        match self.storage.metadata((*self.user).as_ref().unwrap(), path.join(name)).await {
                             Ok(target) => target,
                             Err(err) => {
                                 slog::debug!(self.logger, "MLSD: leaving out symlink {:?} with an unavailable target: {}", filename, err);

@@ -102,3 +102,30 @@ async fn machine_listings_agree_on_symlink_targets() {
     assert!(listing.contains(" link_to_file -> hello.txt\r\n"), "{listing}");
     assert!(listing.contains(" dangling -> missing\r\n"), "{listing}");
 }
+
+/// A link whose name is not UTF-8 is looked up by that name, not by the UTF-8 form the
+/// listing shows, which here belongs to a directory next to it.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "current_thread")]
+async fn mlsd_resolves_a_symlink_with_a_non_utf8_name() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+    let server = common::TestServer::start_with(|builder| builder).await;
+    let root = &server.root.0;
+    std::fs::write(root.join("hello.txt"), "hello world").unwrap();
+    symlink("hello.txt", root.join(OsStr::from_bytes(b"link_\xff"))).unwrap();
+    std::fs::create_dir(root.join("link_\u{FFFD}")).unwrap();
+    let mut client = Client::connect(&server).await;
+
+    let listing = client.listing("MLSD").await;
+    let mut facts: Vec<&str> = listing
+        .lines()
+        .filter_map(|line| line.split_once(' '))
+        .filter(|(_, name)| *name == "link_\u{FFFD}")
+        .map(|(facts, _)| facts)
+        .collect();
+    facts.sort_unstable();
+    assert_eq!(facts.len(), 2, "{listing}");
+    assert!(facts[0].starts_with("type=dir;"), "{listing}");
+    assert!(facts[1].starts_with("type=file;size=11;"), "{listing}");
+}
