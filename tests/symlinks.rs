@@ -108,22 +108,22 @@ async fn machine_listings_agree_on_symlink_targets() {
 /// it was. Neither name may lead outside the root, including through a link to a parent directory.
 #[tokio::test(flavor = "current_thread")]
 async fn rnfr_rnto_rename_symlink_entries() {
-    let server = common::TestServer::start_with(|builder| builder).await;
+    let (parent, server) = common::symlink_rename_server().await;
     let root = &server.root.0;
+    let outside = parent.0.join("outside.txt");
     std::fs::write(root.join("hello.txt"), "hello world").unwrap();
     std::fs::create_dir(root.join("subdir")).unwrap();
     symlink("hello.txt", root.join("link_to_file")).unwrap();
     symlink("subdir", root.join("link_to_dir")).unwrap();
     symlink("missing", root.join("dangling")).unwrap();
-    symlink(root.join("hello.txt"), root.join("escaping")).unwrap();
-    symlink("..", root.join("up")).unwrap();
+    symlink(&outside, root.join("escaping")).unwrap();
     let mut client = Client::connect(&server).await;
 
     for (link, target) in [
         ("link_to_file", Path::new("hello.txt")),
         ("link_to_dir", Path::new("subdir")),
         ("dangling", Path::new("missing")),
-        ("escaping", root.join("hello.txt").as_path()),
+        ("escaping", outside.as_path()),
     ] {
         let reply = client.command(&format!("RNFR {link}")).await;
         assert!(reply.starts_with("350 "), "{link}: {reply}");
@@ -134,7 +134,7 @@ async fn rnfr_rnto_rename_symlink_entries() {
     assert_eq!(std::fs::read_to_string(root.join("hello.txt")).unwrap(), "hello world");
     assert!(root.join("subdir").is_dir());
 
-    for name in ["up/hello.txt", "../hello.txt"] {
+    for name in ["up/outside.txt", "../outside.txt"] {
         let reply = client.command(&format!("RNFR {name}")).await;
         assert!(reply.starts_with("550 "), "{name}: {reply}");
     }
@@ -144,6 +144,8 @@ async fn rnfr_rnto_rename_symlink_entries() {
         assert!(reply.starts_with("550 "), "{name}: {reply}");
     }
     assert!(std::fs::symlink_metadata(root.join("renamed_link_to_file")).unwrap().is_symlink());
+    assert_eq!(std::fs::read_to_string(outside).unwrap(), "outside");
+    assert!(!parent.0.join("moved").exists());
 }
 
 /// A link whose name is not UTF-8 is looked up by that name, not by the UTF-8 form the

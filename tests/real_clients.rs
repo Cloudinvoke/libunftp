@@ -320,12 +320,11 @@ async fn python_timestamp_ranges() {
 async fn python_symlink_rename() {
     use std::{os::unix::fs::symlink, path::Path};
 
-    let server = TestServer::start_with(|builder| builder).await;
+    let (parent, server) = common::symlink_rename_server().await;
     let root = &server.root.0;
     std::fs::write(root.join("hello.txt"), "hello world").unwrap();
     symlink("hello.txt", root.join("link_to_file")).unwrap();
     symlink("missing", root.join("dangling")).unwrap();
-    symlink("..", root.join("up")).unwrap();
     run(
         "python3",
         &["-I", "-c", include_str!("real_clients/symlink_rename.py"), &server.addr.port().to_string()],
@@ -334,6 +333,8 @@ async fn python_symlink_rename() {
     assert_eq!(std::fs::read_link(root.join("renamed_file")).unwrap(), Path::new("hello.txt"));
     assert_eq!(std::fs::read_link(root.join("renamed_dangling")).unwrap(), Path::new("missing"));
     assert_eq!(std::fs::read_to_string(root.join("hello.txt")).unwrap(), "hello world");
+    assert_eq!(std::fs::read_to_string(parent.0.join("outside.txt")).unwrap(), "outside");
+    assert!(!parent.0.join("moved").exists());
 }
 
 #[tokio::test(flavor = "current_thread")]

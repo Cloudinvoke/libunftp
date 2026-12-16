@@ -2,10 +2,20 @@
 neither name may lead outside the root.
 
 The harness creates `link_to_file` (to `hello.txt`), the dangling link
-`dangling` and `up` (to the root's parent), then checks the links on disk.
+`dangling` and `up` (to the root's parent, which contains `outside.txt`).
 """
 import ftplib
 import sys
+
+
+def expect_rejected(ftp, command):
+    try:
+        ftp.sendcmd(command)
+    except ftplib.error_perm as error:
+        assert str(error).startswith('550 '), error
+    else:
+        raise AssertionError(f'{command} must be rejected')
+
 
 with ftplib.FTP() as ftp:
     ftp.connect('127.0.0.1', int(sys.argv[1]), timeout=10)
@@ -17,11 +27,7 @@ with ftplib.FTP() as ftp:
     assert {'renamed_file', 'renamed_dangling'} <= names, names
     assert not {'link_to_file', 'dangling'} & names, names
     assert ftp.size('renamed_file') == 11
-    for source, destination in (('renamed_file', 'up/moved'), ('up/hello.txt', 'stolen')):
-        try:
-            ftp.rename(source, destination)
-        except ftplib.error_perm as error:
-            assert str(error).startswith('550 '), error
-        else:
-            raise AssertionError(f'renamed {source} to {destination}')
+    expect_rejected(ftp, 'RNFR up/outside.txt')
+    assert ftp.sendcmd('RNFR renamed_file').startswith('350 ')
+    expect_rejected(ftp, 'RNTO up/moved')
     assert ftp.sendcmd('NOOP').startswith('200 ')
