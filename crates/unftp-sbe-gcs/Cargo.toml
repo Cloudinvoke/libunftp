@@ -29,6 +29,9 @@ hyper-util.workspace = true
 unftp-core.workspace = true
 mime = "0.3.18"
 percent-encoding.workspace = true
+# Select the same default TLS provider as hyper-rustls when an embedding application
+# enables both rustls providers but has not installed a process-wide default.
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs"] }
 rustls-webpki.workspace = true
 serde.workspace = true
 serde_json.workspace = true

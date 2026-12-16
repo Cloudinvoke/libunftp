@@ -30,8 +30,18 @@ use hyper::{Method, Request, http::uri::InvalidUri};
 use hyper_util::{client::legacy::Client, rt::TokioExecutor};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use regex::Regex;
+use rustls::crypto::{CryptoProvider, aws_lc_rs};
 use serde_json::{Value, json};
+use std::sync::Arc;
 use unftp_core::auth::{AuthenticationError, Authenticator, Credentials, Principal};
+
+/// Respects a process-wide choice. The explicit fallback also works if feature
+/// unification enables both providers and rustls cannot infer a default.
+fn crypto_provider() -> Arc<CryptoProvider> {
+    CryptoProvider::get_default()
+        .cloned()
+        .unwrap_or_else(|| Arc::new(aws_lc_rs::default_provider()))
+}
 
 /// A [libunftp](https://crates.io/crates/libunftp) `Authenticator`
 /// implementation that authenticates by consuming a JSON REST API.
@@ -277,7 +287,7 @@ impl Authenticator for RestAuthenticator {
             .map_err(|e| AuthenticationError::with_source("rest authenticator http client error", e))?;
 
         let https = hyper_rustls::HttpsConnectorBuilder::new()
-            .with_native_roots()
+            .with_provider_and_native_roots(crypto_provider())
             .expect("no native root CA certificates found")
             .https_or_http()
             .enable_http1()

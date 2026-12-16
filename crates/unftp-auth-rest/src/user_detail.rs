@@ -160,13 +160,8 @@ impl RestUserDetailProviderBuilder {
             return Err(ZeroResponseLimit);
         }
 
-        // Respect a process-wide choice. The explicit fallback also works if feature
-        // unification enables both providers and rustls cannot infer a default.
-        let crypto = rustls::crypto::CryptoProvider::get_default()
-            .cloned()
-            .unwrap_or_else(|| std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider()));
         let connector = HttpsConnectorBuilder::new()
-            .with_provider_and_native_roots(crypto)
+            .with_provider_and_native_roots(crate::crypto_provider())
             .map_err(CertificateRoots)?
             .https_or_http()
             .enable_http1()
