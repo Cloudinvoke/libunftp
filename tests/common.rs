@@ -57,7 +57,10 @@ impl TestServer {
     }
 
     pub async fn start_with(configure: impl FnOnce(ServerBuilder<Filesystem, DefaultUser>) -> ServerBuilder<Filesystem, DefaultUser>) -> Self {
-        let root = TempRoot::new();
+        Self::start_with_root(TempRoot::new(), configure).await
+    }
+
+    async fn start_with_root(root: TempRoot, configure: impl FnOnce(ServerBuilder<Filesystem, DefaultUser>) -> ServerBuilder<Filesystem, DefaultUser>) -> Self {
         let storage_root = root.0.clone();
         let builder = ServerBuilder::new(Box::new(move || Filesystem::new(storage_root.clone()).unwrap()));
         let server = configure(builder).build().unwrap();
@@ -87,6 +90,18 @@ impl TestServer {
     pub async fn connect(&self) -> TcpStream {
         TcpStream::connect(self.addr).await.unwrap()
     }
+}
+
+/// Give rename tests an existing file outside the FTP root so a missing file cannot account for a 550 reply.
+#[cfg(unix)]
+pub async fn symlink_rename_server() -> (TempRoot, TestServer) {
+    let parent = TempRoot::new();
+    let root = TempRoot(parent.0.join("root"));
+    std::fs::create_dir(&root.0).unwrap();
+    std::fs::write(parent.0.join("outside.txt"), "outside").unwrap();
+    std::os::unix::fs::symlink("..", root.0.join("up")).unwrap();
+    let server = TestServer::start_with_root(root, |builder| builder).await;
+    (parent, server)
 }
 
 impl Drop for TestServer {
