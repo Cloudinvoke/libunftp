@@ -8,7 +8,8 @@ use async_trait::async_trait;
 use libunftp::options::{ActivePassiveMode, FailedLoginsBlock, FailedLoginsPolicy};
 use libunftp::{Server, ServerBuilder};
 use std::io::Error;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
+use std::ops::RangeInclusive;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::net::{TcpListener, TcpStream};
@@ -108,6 +109,21 @@ impl Drop for TestServer {
     fn drop(&mut self) {
         self.task.abort();
     }
+}
+
+/// Pooled mode needs at least two configured ports for its reservation logic.
+/// Find an available pair at runtime so parallel test runs do not share a fixed range.
+/// Drop the listeners just before the server starts.
+pub async fn available_pooled_ports(ip: IpAddr) -> (RangeInclusive<u16>, [TcpListener; 2]) {
+    for _ in 0..10 {
+        let first = TcpListener::bind((ip, 0)).await.unwrap();
+        let port = first.local_addr().unwrap().port();
+        let Some(next) = port.checked_add(1) else { continue };
+        if let Ok(second) = TcpListener::bind((ip, next)).await {
+            return (port..=next, [first, second]);
+        }
+    }
+    panic!("Could not find adjacent free passive ports");
 }
 
 pub async fn read_from_server<'a>(buffer: &'a mut [u8], stream: &TcpStream) -> &'a str {

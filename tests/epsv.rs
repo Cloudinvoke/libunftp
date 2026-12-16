@@ -2,30 +2,15 @@
 
 pub mod common;
 
-use common::{read_from_server, send_to_server};
+use common::{available_pooled_ports, read_from_server, send_to_server};
 use libunftp::ServerBuilder;
 use libunftp::options::ActivePassiveMode;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::ops::RangeInclusive;
 use tokio::io::AsyncReadExt;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
 use unftp_core::auth::DefaultUser;
 use unftp_sbe_fs::Filesystem;
-
-// Pooled mode needs at least two configured ports for its reservation logic.
-// Find an available pair at runtime so parallel test runs do not share a fixed range.
-async fn available_pooled_ports(ip: IpAddr) -> (RangeInclusive<u16>, [TcpListener; 2]) {
-    for _ in 0..10 {
-        let first = TcpListener::bind((ip, 0)).await.unwrap();
-        let port = first.local_addr().unwrap().port();
-        let Some(next) = port.checked_add(1) else { continue };
-        if let Ok(second) = TcpListener::bind((ip, next)).await {
-            return (port..=next, [first, second]);
-        }
-    }
-    panic!("Could not find adjacent free passive ports");
-}
 
 /// A pooled server on `listener`, with its root kept alive for as long as the server is.
 struct PooledServer {

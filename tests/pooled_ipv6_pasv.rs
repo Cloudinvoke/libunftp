@@ -1,16 +1,14 @@
 #![allow(missing_docs)]
 
+mod common;
+
+use common::available_pooled_ports;
 use libunftp::ServerBuilder;
 use std::path::PathBuf;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use unftp_sbe_fs::Filesystem;
-
-// Pooled mode binds its own passive listeners from a configured range; it
-// cannot take prebound passive sockets. Keep this fixed range small and
-// separate from the dual-stack test's range.
-const IPV6_PASSIVE_PORTS: std::ops::RangeInclusive<u16> = 2200..=2201;
 
 struct TempDir(PathBuf);
 
@@ -50,20 +48,24 @@ async fn pasv_over_ipv6_control_connection_gets_an_error_reply_in_pooled_mode() 
     };
     let control_addr = listener.local_addr().unwrap();
 
+    let (passive_ports, reserved_listeners) = available_pooled_ports(control_addr.ip()).await;
+    let client = TcpStream::connect(control_addr).await.unwrap();
+
     let root = TempDir::new();
     let root_path = root.0.clone();
 
     let mut server = tokio::spawn(async move {
         let server = ServerBuilder::new(Box::new(move || Filesystem::new(root_path.clone()).unwrap()))
             .greeting("Welcome test")
-            .passive_ports(IPV6_PASSIVE_PORTS)
+            .passive_ports(passive_ports)
             .pooled_listener_mode()
             .build()
             .unwrap();
+        drop(reserved_listeners);
         server.listen_with_listener(listener).await.unwrap();
     });
 
-    let mut stream = BufReader::new(TcpStream::connect(control_addr).await.unwrap());
+    let mut stream = BufReader::new(client);
     let greeting = tokio::select! {
         greeting = reply(&mut stream) => greeting,
         result = &mut server => panic!("server exited before greeting: {result:?}"),

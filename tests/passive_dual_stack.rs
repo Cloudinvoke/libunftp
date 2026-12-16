@@ -9,6 +9,9 @@
 //! that the legacy server passes a plain IPv4 address to the binder.
 //! These tests skip hosts where an IPv6 wildcard listener cannot accept IPv4 connections.
 
+mod common;
+
+use common::available_pooled_ports;
 use libunftp::ServerBuilder;
 use libunftp::options::{ActivePassiveMode, Binder};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -19,8 +22,6 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
 use unftp_sbe_fs::Filesystem;
-
-const POOLED_PASSIVE_PORTS: std::ops::RangeInclusive<u16> = 2190..=2199;
 
 #[derive(Debug)]
 struct RecordingBinder(Arc<Mutex<Option<IpAddr>>>);
@@ -110,7 +111,11 @@ async fn connect_ipv4_client(pooled: bool, binder: Option<RecordingBinder>) -> (
     let root_path = root.0.clone();
 
     let listener = TcpListener::bind("[::]:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
+    let addr = listener.local_addr().unwrap();
+    let pooled_ports = if pooled { Some(available_pooled_ports(addr.ip()).await) } else { None };
+    // Connect over IPv4 so the server sees an IPv4-mapped IPv6 address. The candidate data
+    // ports are still held, so the client cannot get one of them as its source port.
+    let client = TcpStream::connect(("127.0.0.1", addr.port())).await.unwrap();
     tokio::spawn(async move {
         let mut builder = ServerBuilder::new(Box::new(move || Filesystem::new(root_path.clone()).unwrap()))
             .greeting("Welcome test")
@@ -118,13 +123,13 @@ async fn connect_ipv4_client(pooled: bool, binder: Option<RecordingBinder>) -> (
         if let Some(binder) = binder {
             builder = builder.binder(binder);
         }
-        if pooled {
-            builder = builder.passive_ports(POOLED_PASSIVE_PORTS).pooled_listener_mode();
+        if let Some((passive_ports, reserved_listeners)) = pooled_ports {
+            builder = builder.passive_ports(passive_ports).pooled_listener_mode();
+            drop(reserved_listeners);
         }
         builder.build().unwrap().listen_with_listener(listener).await.unwrap();
     });
-    // Connect over IPv4 so the server sees an IPv4-mapped IPv6 address.
-    let mut stream = BufReader::new(TcpStream::connect(("127.0.0.1", port)).await.unwrap());
+    let mut stream = BufReader::new(client);
     assert_eq!(reply(&mut stream).await, "220 Welcome test\r\n");
 
     let r = command(&mut stream, "USER anonymous").await;

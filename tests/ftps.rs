@@ -12,7 +12,6 @@ use rustls::pki_types::{CertificateDer, ServerName, pem::PemObject};
 use rustls::{ClientConfig, ClientConnection, RootCertStore, SupportedProtocolVersion};
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
-use std::ops::RangeInclusive;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -171,10 +170,10 @@ fn client_config_for(versions: &[&'static SupportedProtocolVersion], resume: boo
     Arc::new(config)
 }
 
-async fn start_ftps_server(root: PathBuf, passive_ports: RangeInclusive<u16>, tls_flags: TlsFlags, session_reuse: FtpsSessionReuse) -> String {
+async fn start_ftps_server(root: PathBuf, tls_flags: TlsFlags, session_reuse: FtpsSessionReuse) -> String {
     let server = ServerBuilder::new(Box::new(move || Filesystem::new(root.clone()).unwrap()))
         .greeting("Welcome test")
-        .passive_ports(passive_ports)
+        .passive_ports(0..=0)
         .ftps(CERTS, KEY)
         .ftps_tls_flags(tls_flags)
         .ftps_session_reuse(session_reuse)
@@ -320,15 +319,10 @@ fn parse_pasv(reply: &str) -> SocketAddr {
     SocketAddr::new(ip, port)
 }
 
-async fn assert_required_session_reuse_flow(
-    test_name: &str,
-    passive_ports: RangeInclusive<u16>,
-    tls_flags: TlsFlags,
-    client_versions: &'static [&'static SupportedProtocolVersion],
-) {
+async fn assert_required_session_reuse_flow(test_name: &str, tls_flags: TlsFlags, client_versions: &'static [&'static SupportedProtocolVersion]) {
     let root = TempRoot::new(test_name);
     let root_path = root.0.clone();
-    let addr = start_ftps_server(root_path.clone(), passive_ports, tls_flags, FtpsSessionReuse::Required).await;
+    let addr = start_ftps_server(root_path.clone(), tls_flags, FtpsSessionReuse::Required).await;
 
     tokio::task::spawn_blocking(move || {
         let victim_cfg = client_config_for(client_versions, true);
@@ -396,22 +390,22 @@ const TLS13_ONLY: &[&SupportedProtocolVersion] = &[&rustls::version::TLS13];
 
 #[tokio::test(flavor = "current_thread")]
 async fn tls12_session_id_reuse_allows_transfers_and_rejects_fresh_and_stolen_sessions() {
-    assert_required_session_reuse_flow("tls12_sess_id", 51000..=51099, TlsFlags::V1_2 | TlsFlags::RESUMPTION_SESS_ID, TLS12_ONLY).await;
+    assert_required_session_reuse_flow("tls12_sess_id", TlsFlags::V1_2 | TlsFlags::RESUMPTION_SESS_ID, TLS12_ONLY).await;
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn tls12_ticket_reuse_allows_transfers_and_rejects_cross_session_tickets() {
-    assert_required_session_reuse_flow("tls12_tickets", 51100..=51199, TlsFlags::V1_2 | TlsFlags::RESUMPTION_TICKETS, TLS12_ONLY).await;
+    assert_required_session_reuse_flow("tls12_tickets", TlsFlags::V1_2 | TlsFlags::RESUMPTION_TICKETS, TLS12_ONLY).await;
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn tls13_ticket_reuse_allows_multiple_transfers_and_rejects_cross_session_tickets() {
-    assert_required_session_reuse_flow("tls13_tickets", 51200..=51299, TlsFlags::V1_3 | TlsFlags::RESUMPTION_TICKETS, TLS13_ONLY).await;
+    assert_required_session_reuse_flow("tls13_tickets", TlsFlags::V1_3 | TlsFlags::RESUMPTION_TICKETS, TLS13_ONLY).await;
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn tls13_stateful_session_reuse_allows_multiple_transfers_and_rejects_cross_session() {
-    assert_required_session_reuse_flow("tls13_sess_id", 51300..=51399, TlsFlags::V1_3 | TlsFlags::RESUMPTION_SESS_ID, TLS13_ONLY).await;
+    assert_required_session_reuse_flow("tls13_sess_id", TlsFlags::V1_3 | TlsFlags::RESUMPTION_SESS_ID, TLS13_ONLY).await;
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -420,7 +414,6 @@ async fn ftps_session_reuse_optional_allows_fresh_data_handshake() {
     let root_path = root.0.clone();
     let addr = start_ftps_server(
         root_path,
-        51400..=51499,
         TlsFlags::V1_2 | TlsFlags::V1_3 | TlsFlags::RESUMPTION_SESS_ID | TlsFlags::RESUMPTION_TICKETS,
         FtpsSessionReuse::Optional,
     )
@@ -448,7 +441,7 @@ async fn plain_ftp_without_tls_works_with_default_session_reuse_setting() {
     let root_path = root.0.clone();
     let server = ServerBuilder::new(Box::new(move || Filesystem::new(root_path.clone()).unwrap()))
         .greeting("Welcome plain")
-        .passive_ports(51500..=51599)
+        .passive_ports(0..=0)
         .build()
         .unwrap();
     let addr = start_ephemeral_server(server).await;
@@ -479,13 +472,7 @@ async fn plain_ftp_without_tls_works_with_default_session_reuse_setting() {
 #[tokio::test(flavor = "current_thread")]
 async fn prot_p_on_plaintext_control_channel_rejected_when_session_reuse_required() {
     let root = TempRoot::new("prot_p_plain");
-    let addr = start_ftps_server(
-        root.0.clone(),
-        51600..=51649,
-        TlsFlags::V1_2 | TlsFlags::RESUMPTION_SESS_ID,
-        FtpsSessionReuse::Required,
-    )
-    .await;
+    let addr = start_ftps_server(root.0.clone(), TlsFlags::V1_2 | TlsFlags::RESUMPTION_SESS_ID, FtpsSessionReuse::Required).await;
 
     tokio::task::spawn_blocking(move || {
         let mut stream = TcpStream::connect(addr).unwrap();
