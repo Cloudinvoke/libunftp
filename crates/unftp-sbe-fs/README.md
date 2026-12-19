@@ -25,8 +25,8 @@ Add libunftp, this backend, and Tokio to your project's dependencies in `Cargo.t
 
 ```toml
 [dependencies]
-libunftp = "0.27.1"
-unftp-sbe-fs = "0.4.2"
+libunftp = "0.27.2"
+unftp-sbe-fs = "0.4.3"
 tokio = { version = "1", features = ["full"] }
 ```
 

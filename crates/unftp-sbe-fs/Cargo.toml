@@ -1,6 +1,6 @@
 [package]
 name = "unftp-sbe-fs"
-version = "0.4.2"
+version = "0.4.3"
 description = "A storage back-end for libunftp, storing files on local disk"
 authors = [
     "Agoston Horvath <ahorvath@bol.com>",
@@ -45,7 +45,7 @@ slog-async = "2.8.0"
 slog-term = "2.9.2"
 tempfile = "3.27.0"
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
-tracing-subscriber = "0.3.23"
+tracing-subscriber = "0.3.24"
 getrandom.workspace = true
 
 [target.'cfg(unix)'.dev-dependencies]
