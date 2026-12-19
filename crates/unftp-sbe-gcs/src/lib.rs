@@ -9,7 +9,7 @@
 //!
 //! ```toml
 //! [dependencies]
-//! libunftp = "0.27.1"
+//! libunftp = "0.27.2"
 //! unftp-sbe-gcs = "0.3.2"
 //! tokio = { version = "1", features = ["full"] }
 //! ```
