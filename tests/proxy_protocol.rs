@@ -5,7 +5,6 @@ pub mod common;
 
 use async_trait::async_trait;
 use common::{read_from_server, send_to_server};
-use lazy_static::lazy_static;
 use libunftp::ServerBuilder;
 use libunftp::options::ActivePassiveMode;
 use std::net::{IpAddr, Ipv4Addr};
@@ -21,27 +20,23 @@ use unftp_sbe_fs::Filesystem;
 const EXTERNAL_CONTROL_PORT: u16 = 2121;
 const CLIENT_IP: &str = "203.0.113.7";
 
-lazy_static! {
-    static ref SEEN_SOURCE_IPS: Arc<Mutex<Vec<IpAddr>>> = Arc::new(Mutex::new(Vec::new()));
-}
-
 /// Accepts every login and records the source IP it was given.
-#[derive(Debug)]
-struct RecordingAuthenticator;
+#[derive(Debug, Default)]
+struct RecordingAuthenticator(Mutex<Vec<IpAddr>>);
 
 #[async_trait]
 impl Authenticator for RecordingAuthenticator {
     async fn authenticate(&self, username: &str, creds: &Credentials) -> Result<Principal, AuthenticationError> {
-        SEEN_SOURCE_IPS.lock().await.push(creds.source_ip);
+        self.0.lock().await.push(creds.source_ip);
         Ok(Principal {
             username: username.to_string(),
         })
     }
 }
 
-async fn run_in_proxy_protocol_mode(listener: TcpListener, root: std::path::PathBuf) {
+async fn run_in_proxy_protocol_mode(listener: TcpListener, root: PathBuf, authenticator: Arc<RecordingAuthenticator>) {
     let server = ServerBuilder::new(Box::new(move || Filesystem::new(root.clone()).unwrap()))
-        .authenticator(Arc::new(RecordingAuthenticator))
+        .authenticator(authenticator)
         .greeting("Welcome test")
         .proxy_protocol_mode(EXTERNAL_CONTROL_PORT)
         .build()
@@ -54,7 +49,8 @@ async fn test_proxy_header_client_ip_reaches_auth_and_stat() {
     let root = common::TempRoot::new();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    tokio::spawn(run_in_proxy_protocol_mode(listener, root.0.clone()));
+    let authenticator = Arc::new(RecordingAuthenticator::default());
+    tokio::spawn(run_in_proxy_protocol_mode(listener, root.0.clone(), authenticator.clone()));
 
     let mut stream = TcpStream::connect(addr).await.unwrap();
     let header = format!("PROXY TCP4 {CLIENT_IP} 127.0.0.1 51234 {EXTERNAL_CONTROL_PORT}\r\n");
@@ -68,7 +64,7 @@ async fn test_proxy_header_client_ip_reaches_auth_and_stat() {
     assert_eq!(read_from_server(&mut buffer, &stream).await, "230 User logged in, proceed\r\n");
 
     let expected: IpAddr = CLIENT_IP.parse().unwrap();
-    assert_eq!(*SEEN_SOURCE_IPS.lock().await, vec![expected]);
+    assert_eq!(*authenticator.0.lock().await, vec![expected]);
 
     send_to_server("STAT\r\n", &stream).await;
     let mut reply = String::new();
@@ -240,5 +236,60 @@ async fn test_proxy_mode_active_and_passive_transfers_use_proxy_header_client_ip
     );
     assert!(read_line(&mut control).await.starts_with("226"));
 
+    server_task.abort();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn tcp6_proxy_headers_preserve_client_ip_for_login_and_epsv() {
+    let root = common::TempRoot::new();
+    let payload = b"IPv6 proxy transfer\n";
+    std::fs::write(root.0.join("payload"), payload).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let authenticator = Arc::new(RecordingAuthenticator::default());
+    let server_task = tokio::spawn(run_in_proxy_protocol_mode(listener, root.0.clone(), authenticator.clone()));
+
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    let header = format!("PROXY TCP6 2001:db8::10 2001:db8::20 40000 {EXTERNAL_CONTROL_PORT}\r\n");
+    stream.write_all(header.as_bytes()).await.unwrap();
+    let mut control = BufReader::new(stream);
+    assert_eq!(read_line(&mut control).await, "220 Welcome test\r\n");
+    assert_eq!(send_command(&mut control, "USER test").await, "331 Password Required\r\n");
+    assert_eq!(send_command(&mut control, "PASS test").await, "230 User logged in, proceed\r\n");
+    let expected: IpAddr = "2001:db8::10".parse().unwrap();
+    assert_eq!(*authenticator.0.lock().await, vec![expected]);
+
+    let reply = send_command(&mut control, "EPSV").await;
+    let port = reply
+        .strip_prefix("229 Entering Extended Passive Mode (|||")
+        .and_then(|reply| reply.strip_suffix("|)\r\n"))
+        .unwrap_or_else(|| panic!("unexpected EPSV reply: {reply:?}"));
+
+    // Both sockets come from the same trusted proxy. Only the claimed source distinguishes them.
+    let mut foreign = TcpStream::connect(addr).await.unwrap();
+    let header = format!("PROXY TCP6 2001:db8::11 2001:db8::20 40001 {port}\r\n");
+    foreign.write_all(header.as_bytes()).await.unwrap();
+    let mut byte = [0];
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), foreign.read(&mut byte))
+            .await
+            .expect("mismatched data connection was not closed")
+            .unwrap(),
+        0
+    );
+
+    // The rejected connection must leave the EPSV reservation available for the real client.
+    // Use the expanded form of the same address and a new source port for the data socket.
+    let mut data = TcpStream::connect(addr).await.unwrap();
+    let header = format!("PROXY TCP6 2001:0db8:0000:0000:0000:0000:0000:0010 2001:db8::20 40002 {port}\r\n");
+    data.write_all(header.as_bytes()).await.unwrap();
+    assert!(send_command(&mut control, "RETR payload").await.starts_with("150 "));
+    let mut received = Vec::new();
+    tokio::time::timeout(Duration::from_secs(5), data.read_to_end(&mut received))
+        .await
+        .expect("EPSV transfer did not finish")
+        .unwrap();
+    assert_eq!(received, payload);
+    assert!(read_line(&mut control).await.starts_with("226 "));
     server_task.abort();
 }

@@ -30,14 +30,24 @@ use hyper::{Method, Request, http::uri::InvalidUri};
 use hyper_util::{client::legacy::Client, rt::TokioExecutor};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use regex::Regex;
+use rustls::crypto::{CryptoProvider, aws_lc_rs};
 use serde_json::{Value, json};
+use std::sync::Arc;
 use unftp_core::auth::{AuthenticationError, Authenticator, Credentials, Principal};
+
+/// Respects a process-wide choice. The explicit fallback also works if feature
+/// unification enables both providers and rustls cannot infer a default.
+fn crypto_provider() -> Arc<CryptoProvider> {
+    CryptoProvider::get_default()
+        .cloned()
+        .unwrap_or_else(|| Arc::new(aws_lc_rs::default_provider()))
+}
 
 /// A [libunftp](https://crates.io/crates/libunftp) `Authenticator`
 /// implementation that authenticates by consuming a JSON REST API.
 ///
 /// [`Authenticator`]: unftp_core::auth::Authenticator
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct RestAuthenticator {
     username_placeholder: String,
     password_placeholder: String,
@@ -51,7 +61,7 @@ pub struct RestAuthenticator {
 }
 
 /// Used to build the [`RestAuthenticator`]
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct Builder {
     username_placeholder: String,
     password_placeholder: String,
@@ -244,7 +254,7 @@ impl TrimQuotes for String {
 
 #[async_trait]
 impl Authenticator for RestAuthenticator {
-    #[tracing_attributes::instrument]
+    #[tracing_attributes::instrument(skip_all)]
     async fn authenticate(&self, username: &str, creds: &Credentials) -> Result<Principal, AuthenticationError> {
         let username_url = utf8_percent_encode(username, NON_ALPHANUMERIC).collect::<String>();
         let password = creds.password.as_ref().ok_or(AuthenticationError::BadPassword)?.as_ref();
@@ -277,7 +287,7 @@ impl Authenticator for RestAuthenticator {
             .map_err(|e| AuthenticationError::with_source("rest authenticator http client error", e))?;
 
         let https = hyper_rustls::HttpsConnectorBuilder::new()
-            .with_native_roots()
+            .with_provider_and_native_roots(crypto_provider())
             .expect("no native root CA certificates found")
             .https_or_http()
             .enable_http1()
@@ -340,5 +350,20 @@ impl From<hyper::Error> for RestError {
 impl From<serde_json::error::Error> for RestError {
     fn from(e: serde_json::error::Error) -> Self {
         Self::JsonDeserializationError(e)
+    }
+}
+
+// Server builders and downstream tracing may format the authenticator. Omit
+// stored credential maps and request templates, not just the login arguments.
+impl std::fmt::Debug for RestAuthenticator {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RestAuthenticator").finish_non_exhaustive()
+    }
+}
+
+// Templates can include service tokens before any login is attempted.
+impl std::fmt::Debug for Builder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Builder").finish_non_exhaustive()
     }
 }

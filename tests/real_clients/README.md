@@ -19,7 +19,7 @@ clients and pooled-listener coverage are deliberately outside this suite.
 sudo apt-get install curl lftp wget python3 openssl
 make test-interop
 # Equivalent, or add a test-name filter to investigate a single client:
-cargo test --test real_clients -- --ignored --nocapture
+cargo test --test real_clients --test passive_listen_failure -- --ignored --nocapture
 ```
 
 Every test is ignored by default. `cargo test --workspace` compiles the suite
@@ -42,16 +42,21 @@ crashed with SIGSEGV in active CCC during development; selecting Homebrew curl
 resolved it. This is an explicit executable choice, not an automatic fallback
 that would hide which client was tested.
 
+The PROXY protocol scenario requires IPv6 loopback and the `proxy_protocol`
+feature, which is enabled by default.
+
 ## Coverage and why the assertions matter
 
 | Test | Scenarios | Regression it detects |
 | --- | --- | --- |
+| `python_passive_listen_failure_preserves_session` (Linux, `passive_listen_failure.rs`) | Forced bind/listen collision for PASV and EPSV | Verifies ftplib receives exactly 425 and can issue NOOP on the same connection, rather than seeing EOF. |
 | `curl_transfers` | Plain EPSV, PASV, EPRT, PORT; explicit TLS 1.2, TLS 1.3 and defaults; PROT P with required reuse; PROT C; active/passive CCC with both protections | Data socket setup and TLS resumption must still work after the control stream becomes plaintext. Every successful download must equal the original bytes. |
+| `curl_epsv_through_tcp6_proxy` | IPv6 control and EPSV data connections through relays that send PROXY v1 TCP6 headers to libunftp over IPv4 | Verifies a real IPv6 client can follow the 229 reply through the proxy and receive the exact file bytes and a 226 completion reply. |
 | `python_pam_authentication` | Plain FTP and FTPS: wrong password, unknown user, locked/expired account, and required password change (530); same-connection recovery (230); denied unauthenticated download; listing, upload and exact-byte downloads (226) | Verifies both PAM authentication and account policy, transaction cleanup after rejection, and transfer permissions through a real client. Runs in the dedicated PAM CI job with the fixture below. |
 | `python_commands` | Plain/TLS upload, append, REST download, LIST/MLSD/MLST/NLST, rename, delete, MKD/RMD, SIZE/MDTM, active/passive; CCC with clear data | Exercises a full filesystem lifecycle and Python's strict TLS `unwrap()`. Checks listing names, MLST framing and missing-path rejection, size, resumed bytes and post-CCC PBSZ/PROT (503) and AUTH TLS (534). |
 | `python_symlink_transfers` | APPE, RETR, SIZE and MDTM through filesystem symlinks (Unix) | APPE must use the target's size to preserve all existing bytes. RETR through both names must return the original bytes plus the append, SIZE and MDTM must describe the target, and both metadata commands must reply 550 for dangling links or targets outside the root. |
 | `python_timestamp_ranges` | Synthetic out-of-range, epoch and pre-epoch metadata through MDTM, LIST, MLST and MLSD | Checks Python sees permanent MDTM rejection (550), can continue on the same control connection, and receives the LIST placeholder and omitted `modify` fact only for the unavailable timestamp. Uses a backend fixture because filesystem timestamp limits vary by platform. |
-| `python_symlink_rename` | Unix only: rename a link to a file and a dangling link; rename into, and out of, a link to the root's parent | ftplib's `rename` requires 350 after RNFR, so a link whose target is missing must still be accepted. The harness checks each renamed link still points where it did and the target is unchanged; both escapes must get 550 and leave the session usable. |
+| `python_symlink_rename` | Unix only. Rename a link to a file and a dangling link. Reject an existing source outside the root and a destination outside the root, both reached through a link to the parent. | ftplib's `rename` requires 350 after RNFR, so a link whose target is missing must still be accepted. An existing outside file makes the source check test confinement. RNFR and RNTO must each return 550 for their respective outside paths, and the session must stay usable. The harness checks the links and file contents on disk. |
 | `python_help_site` | `HELP SITE` before and after login, `HELP SITE <NAME>`, the `SITE HELP` alias, an unknown name, then a custom SITE command | Checks that Python's multiline reply parser accepts the indented listing and detail replies, receives 530 before login and 502 for an unknown name, and can keep using the control connection. |
 | `python_empty_greeting` | Empty greeting followed by login and NOOP | Checks that the client receives the space after `220` and can continue using the control connection. |
 | `lftp_transfers` | Explicit TLS 1.2, TLS 1.3 and defaults, optional reuse, with/without CCC | lftp uses its own buffering and shutdown sequence. Successful downloads must retain all bytes. |
@@ -78,10 +83,16 @@ not a skipped test or a claim that wget resumes TLS 1.3 successfully.
 
 ## Harness design
 
-Each test uses `tests/common.rs` to hold an OS-assigned control listener open
+Most tests use `tests/common.rs` to hold an OS-assigned control listener open
 before accepting connections. Passive listeners also use port 0. Independent
 temporary storage roots allow concurrent tests without port or file collisions.
 The current-thread Tokio runtime stays responsive while subprocesses run.
+
+The TCP6 proxy fixture holds two ephemeral IPv6 listeners for curl and relays
+their connections to a single IPv4 backend listener. The raw socket tests in
+`tests/proxy_protocol.rs` can independently vary the addresses in each header
+to verify that libunftp rejects a mismatched source and preserves the EPSV
+reservation for the matching client.
 
 The runner drains stdout/stderr concurrently to avoid pipe-buffer deadlocks.
 Each command has a 30-second deadline; timeout kills and reaps the child and
@@ -158,3 +169,12 @@ Native tests also check empty passwords, retained error sources, principal
 usernames, and successful reuse after rejection. PAM account validation must
 remain separate from password authentication; removing it would allow the
 expired-account and password-change scenarios to log in incorrectly.
+
+
+The Linux-only listen-collision regression also has a Python ftplib scenario in
+`tests/passive_listen_failure.rs`. Run it with
+`cargo test --test passive_listen_failure -- --include-ignored`.
+It forces a custom Binder to lose the bind/listen race and checks the exact 425
+reply for both PASV and EPSV, followed by a successful NOOP on the same session.
+This deterministic fixture covers an ordering that ordinary concurrent client
+transfers cannot reliably reproduce.

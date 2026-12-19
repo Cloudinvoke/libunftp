@@ -220,11 +220,11 @@ pub trait StorageBackend<User: UserDetail>: Send + Sync + Debug {
     /// [`Metadata`]: crate::storage::Metadata
     async fn metadata<P: AsRef<Path> + Send + Debug>(&self, user: &User, path: P) -> Result<Self::Metadata>;
 
-    /// Returns metadata for the entry at the path without following a final symbolic link, or an
-    /// error if the entry cannot be accessed.
+    /// Returns metadata for the entry at the path, or an error if the entry cannot be accessed.
     ///
-    /// RNFR uses it, so a link can be renamed whether or not its target is available. The default
-    /// returns [`metadata`](StorageBackend::metadata), which suits backends without links.
+    /// The default delegates to [`metadata`](StorageBackend::metadata). Backends that follow the
+    /// final symbolic link in `metadata` should override this method to describe the link itself.
+    /// RNFR uses this lookup so clients can rename a link even when its target is unavailable.
     async fn symlink_metadata<P: AsRef<Path> + Send + Debug>(&self, user: &User, path: P) -> Result<Self::Metadata> {
         self.metadata(user, path).await
     }

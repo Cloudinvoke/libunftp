@@ -115,7 +115,7 @@ impl AuthenticationError {
 ///
 /// At least one of `password` or `certificate_chain` is present. Both may be present when a client
 /// supplies a password and a certificate.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Credentials {
     /// The password that the client sent.
     pub password: Option<String>,
@@ -125,6 +125,19 @@ pub struct Credentials {
     pub source_ip: std::net::IpAddr,
     /// Indicates the security state of the FTP server command channel
     pub command_channel_security: ChannelEncryptionState,
+}
+
+// Credentials are passed through instrumentation and third-party backends.
+// Redact at the type boundary as well as skipping them in built-in auth spans.
+impl std::fmt::Debug for Credentials {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Credentials")
+            .field("password", &self.password.as_ref().map(|_| "[REDACTED]"))
+            .field("certificate_chain", &self.certificate_chain)
+            .field("source_ip", &self.source_ip)
+            .field("command_channel_security", &self.command_channel_security)
+            .finish()
+    }
 }
 
 impl From<&str> for Credentials {
@@ -179,4 +192,18 @@ pub enum ChannelEncryptionState {
     Plaintext,
     /// The channel is using TLS encryption
     Tls,
+}
+
+#[cfg(test)]
+mod credential_tests {
+    use super::Credentials;
+
+    #[test]
+    fn debug_never_exposes_password_contents() {
+        let credentials = Credentials::from("disposable-secret-password");
+        let rendered = format!("{credentials:?}");
+        assert!(!rendered.contains("disposable-secret-password"));
+        assert!(rendered.contains("[REDACTED]"));
+        assert!(rendered.contains("source_ip"));
+    }
 }

@@ -8,6 +8,7 @@ use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
 use hyper_util::client::legacy::{Client, connect::HttpConnector};
 use hyper_util::rt::TokioExecutor;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
+use rustls::crypto::{CryptoProvider, aws_lc_rs};
 use serde::de::DeserializeOwned;
 use std::fmt;
 use std::io::Error as StdIoError;
@@ -66,7 +67,17 @@ where
     T: Body + Send + 'static,
     T::Data: Send + 'static,
 {
-    let https = HttpsConnectorBuilder::new().with_native_roots().unwrap().https_or_http().enable_http1().build();
+    // Respect a process-wide choice. The explicit fallback also works if feature
+    // unification enables both providers and rustls cannot infer a default.
+    let crypto = CryptoProvider::get_default()
+        .cloned()
+        .unwrap_or_else(|| Arc::new(aws_lc_rs::default_provider()));
+    let https = HttpsConnectorBuilder::new()
+        .with_provider_and_native_roots(crypto)
+        .unwrap()
+        .https_or_http()
+        .enable_http1()
+        .build();
     Client::builder(TokioExecutor::new()).build(https)
 }
 

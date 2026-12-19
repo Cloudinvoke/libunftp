@@ -3,8 +3,47 @@
 ### Unreleased
 
 - Add the `MFMT` command, which sets the modification time of a file so backup and sync clients can keep source timestamps after upload. Storage backends opt in with the new `FEATURE_MFMT` flag and `StorageBackend::set_modified`. The default method returns `CommandNotImplemented`, so external backends keep compiling, and the server only advertises and accepts `MFMT` for backends that set the flag. `unftp-sbe-fs` supports it ([#623](https://github.com/Cloudinvoke/libunftp/issues/623)).
-- Rename a symbolic link with RNFR and RNTO in the filesystem back-end. The link moves and its target is left alone, including a link whose target is missing or outside the root, which RNFR used to refuse with 550. Renames still cannot reach outside the root. A new `StorageBackend::symlink_metadata` method lets RNFR check the entry itself; it defaults to `metadata`, so other back-ends are unchanged ([#672](https://github.com/Cloudinvoke/libunftp/issues/672)).
-- Use the `PROT` level in force when a transfer command is sent, not when the client opens the data connection. A client could open it after `PROT C` and send `PROT P` before the transfer, getting a plaintext transfer where TLS is required ([#632](https://github.com/Cloudinvoke/libunftp/issues/632)).
+
+### libunftp 0.27.2
+
+- Retry another passive port when listening on a selected port fails. Concurrent
+  Linux `PASV` sessions can otherwise choose the same port, leaving one control
+  connection without a reply. Custom binder listen failures now receive `425`
+  instead ([#679](https://github.com/Cloudinvoke/libunftp/pull/679)).
+- Apply the `PROT` level in force when a transfer command is sent, so a data
+  connection opened before a `PROT` change cannot silently transfer without the
+  TLS protection the command requires
+  ([#668](https://github.com/Cloudinvoke/libunftp/pull/668)).
+- Accept IPv6 addresses in PROXY protocol mode, allowing IPv6 clients to reach
+  servers behind a trusted proxy
+  ([#669](https://github.com/Cloudinvoke/libunftp/pull/669)).
+- Let `RNFR` rename symbolic links as entries with the filesystem back-end,
+  including links with missing or out-of-root targets, while retaining root
+  confinement ([#674](https://github.com/Cloudinvoke/libunftp/pull/674)).
+- Resolve `MLSD` symlink facts through the stored link name, so listings describe
+  the target consistently with `MLST`
+  ([#670](https://github.com/Cloudinvoke/libunftp/pull/670)).
+- Refresh compatible HTTP/TLS and logging dependencies before publication so
+  new consumers pick up current patch releases without a separate dependency
+  update.
+
+### unftp-core 0.1.3
+
+- Redact password contents from `Credentials` debug output, including logs made
+  by third-party authentication back-ends
+  ([#667](https://github.com/Cloudinvoke/libunftp/pull/667)).
+- Add a defaulted `StorageBackend::symlink_metadata` method so back-ends can
+  describe a link itself for `RNFR` without breaking existing implementations
+  ([#674](https://github.com/Cloudinvoke/libunftp/pull/674)).
+
+### unftp-sbe-fs 0.4.3
+
+- Follow symbolic links for ordinary metadata and listing facts, matching file
+  transfers and allowing clients to inspect linked targets
+  ([#670](https://github.com/Cloudinvoke/libunftp/pull/670)).
+- Rename symbolic links themselves, including dangling links, without moving
+  their targets or allowing a rename outside the configured root
+  ([#674](https://github.com/Cloudinvoke/libunftp/pull/674)).
 
 ### unftp-auth-rest 0.3.3
 

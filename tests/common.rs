@@ -8,7 +8,8 @@ use async_trait::async_trait;
 use libunftp::options::{ActivePassiveMode, FailedLoginsBlock, FailedLoginsPolicy};
 use libunftp::{Server, ServerBuilder};
 use std::io::Error;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
+use std::ops::RangeInclusive;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::net::{TcpListener, TcpStream};
@@ -57,7 +58,10 @@ impl TestServer {
     }
 
     pub async fn start_with(configure: impl FnOnce(ServerBuilder<Filesystem, DefaultUser>) -> ServerBuilder<Filesystem, DefaultUser>) -> Self {
-        let root = TempRoot::new();
+        Self::start_with_root(TempRoot::new(), configure).await
+    }
+
+    async fn start_with_root(root: TempRoot, configure: impl FnOnce(ServerBuilder<Filesystem, DefaultUser>) -> ServerBuilder<Filesystem, DefaultUser>) -> Self {
         let storage_root = root.0.clone();
         let builder = ServerBuilder::new(Box::new(move || Filesystem::new(storage_root.clone()).unwrap()));
         let server = configure(builder).build().unwrap();
@@ -89,10 +93,37 @@ impl TestServer {
     }
 }
 
+/// Give rename tests an existing file outside the FTP root so a missing file cannot account for a 550 reply.
+#[cfg(unix)]
+pub async fn symlink_rename_server() -> (TempRoot, TestServer) {
+    let parent = TempRoot::new();
+    let root = TempRoot(parent.0.join("root"));
+    std::fs::create_dir(&root.0).unwrap();
+    std::fs::write(parent.0.join("outside.txt"), "outside").unwrap();
+    std::os::unix::fs::symlink("..", root.0.join("up")).unwrap();
+    let server = TestServer::start_with_root(root, |builder| builder).await;
+    (parent, server)
+}
+
 impl Drop for TestServer {
     fn drop(&mut self) {
         self.task.abort();
     }
+}
+
+/// Pooled mode needs at least two configured ports for its reservation logic.
+/// Find an available pair at runtime so parallel test runs do not share a fixed range.
+/// Drop the listeners just before the server starts.
+pub async fn available_pooled_ports(ip: IpAddr) -> (RangeInclusive<u16>, [TcpListener; 2]) {
+    for _ in 0..10 {
+        let first = TcpListener::bind((ip, 0)).await.unwrap();
+        let port = first.local_addr().unwrap().port();
+        let Some(next) = port.checked_add(1) else { continue };
+        if let Ok(second) = TcpListener::bind((ip, next)).await {
+            return (port..=next, [first, second]);
+        }
+    }
+    panic!("Could not find adjacent free passive ports");
 }
 
 pub async fn read_from_server<'a>(buffer: &'a mut [u8], stream: &TcpStream) -> &'a str {
