@@ -2,7 +2,7 @@
 // Most of these functions are copied almost verbatim from tokio::fs, but with the std parts
 // replaced by cap_std.
 
-use std::{io, path::Path, sync::Arc};
+use std::{io, path::Path, sync::Arc, time::SystemTime};
 
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
@@ -33,6 +33,17 @@ pub async fn open<P: AsRef<Path>>(root: Arc<cap_std::fs::Dir>, path: P) -> io::R
 pub async fn open_with<P: AsRef<Path>>(root: Arc<cap_std::fs::Dir>, path: P, options: cap_std::fs::OpenOptions) -> io::Result<cap_std::fs::File> {
     let path = path.as_ref().to_owned();
     asyncify(move || root.open_with(path, &options)).await
+}
+
+/// Sets the modification time of a file. The file is opened for writing, without truncating it,
+/// because Windows needs write access to change file times.
+pub async fn set_modified<P: AsRef<Path>>(root: Arc<cap_std::fs::Dir>, path: P, modified: SystemTime) -> io::Result<()> {
+    let path = path.as_ref().to_owned();
+    asyncify(move || {
+        let file = root.open_with(path, cap_std::fs::OpenOptions::new().write(true))?;
+        file.into_std().set_modified(modified)
+    })
+    .await
 }
 
 /// Returns a stream over the entries within a directory.

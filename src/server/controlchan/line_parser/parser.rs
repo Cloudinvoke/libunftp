@@ -9,6 +9,7 @@ use crate::server::{
 
 use bytes::Bytes;
 use std::str;
+use time::{PrimitiveDateTime, macros::format_description};
 
 /// Parse the given bytes into a [`Command`].
 ///
@@ -388,6 +389,22 @@ where
 
             let file = String::from_utf8_lossy(&params).to_string().into();
             Command::Mdtm { file }
+        }
+        "MFMT" => {
+            let params = parse_to_eol(cmd_params)?;
+            let mut params = params.splitn(2, |&byte| byte == b' ');
+            let (Some(timestamp), Some(file)) = (params.next(), params.next()) else {
+                return Err(ParseErrorKind::InvalidCommand.into());
+            };
+            if file.is_empty() || !timestamp.iter().all(u8::is_ascii_digit) {
+                return Err(ParseErrorKind::InvalidCommand.into());
+            }
+            let timestamp = str::from_utf8(timestamp).map_err(|_| ParseErrorKind::InvalidCommand)?;
+            let modified = PrimitiveDateTime::parse(timestamp, format_description!("[year][month][day][hour][minute][second]"))
+                .map_err(|_| ParseErrorKind::InvalidCommand)?
+                .as_utc();
+            let file = String::from_utf8_lossy(file).to_string().into();
+            Command::Mfmt { modified, file }
         }
         "SITE" => {
             let (cmd_token, cmd_params) = split_token_params(cmd_params);

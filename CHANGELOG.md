@@ -1,5 +1,9 @@
 # Changelog
 
+### Unreleased
+
+- Add the `MFMT` command, which sets the modification time of a file so backup and sync clients can keep source timestamps after upload. Storage backends opt in with the new `FEATURE_MFMT` flag and `StorageBackend::set_modified`. The default method returns `CommandNotImplemented`, so external backends keep compiling, and the server only advertises and accepts `MFMT` for backends that set the flag. `unftp-sbe-fs` supports it ([#623](https://github.com/Cloudinvoke/libunftp/issues/623)).
+
 ### libunftp 0.27.2
 
 - Retry another passive port when listening on a selected port fails. Concurrent

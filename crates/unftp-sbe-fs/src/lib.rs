@@ -101,7 +101,7 @@ impl<User: UserDetail> StorageBackend<User> for Filesystem {
     }
 
     fn supported_features(&self) -> u32 {
-        unftp_core::storage::FEATURE_RESTART | unftp_core::storage::FEATURE_SITEMD5
+        unftp_core::storage::FEATURE_RESTART | unftp_core::storage::FEATURE_SITEMD5 | unftp_core::storage::FEATURE_MFMT
     }
 
     #[tracing_attributes::instrument]
@@ -197,6 +197,14 @@ impl<User: UserDetail> StorageBackend<User> for Filesystem {
     async fn del<P: AsRef<Path> + Send + Debug>(&self, _user: &User, path: P) -> Result<()> {
         let path = strip_prefixes(path.as_ref());
         cap_fs::remove_file(self.root_fd.clone(), path)
+            .await
+            .map_err(|error: std::io::Error| error.into())
+    }
+
+    #[tracing_attributes::instrument]
+    async fn set_modified<P: AsRef<Path> + Send + Debug>(&self, _user: &User, path: P, modified: SystemTime) -> Result<()> {
+        let path = strip_prefixes(path.as_ref());
+        cap_fs::set_modified(self.root_fd.clone(), path, modified)
             .await
             .map_err(|error: std::io::Error| error.into())
     }

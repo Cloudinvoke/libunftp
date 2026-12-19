@@ -143,6 +143,12 @@ pub enum Command {
     Mdtm {
         file: PathBuf,
     },
+    /// Modify Fact: Modification Time (MFMT), a widely used extension that sets the modification
+    /// time of a file. The time is in UTC.
+    Mfmt {
+        modified: time::UtcDateTime,
+        file: PathBuf,
+    },
     Md5 {
         file: PathBuf,
     },

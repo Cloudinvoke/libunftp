@@ -20,6 +20,9 @@ use tokio::io::AsyncReadExt;
 pub const FEATURE_RESTART: u32 = 0b0000_0001;
 /// Indicates that the backend supports the FTP `SITE MD5` command.
 pub const FEATURE_SITEMD5: u32 = 0b0000_0010;
+/// Indicates that the backend supports the FTP `MFMT` command through
+/// [`StorageBackend::set_modified`].
+pub const FEATURE_MFMT: u32 = 0b0000_0100;
 
 /// Result type returned by storage backend operations.
 pub type Result<T> = result::Result<T, Error>;
@@ -250,6 +253,15 @@ pub trait StorageBackend<User: UserDetail>: Send + Sync + Debug {
         }
 
         Ok(md5sum.finalize().iter().map(|byte| format!("{byte:02x}")).collect())
+    }
+
+    /// Sets the modification time of the file at `path` without changing its contents.
+    ///
+    /// The server calls this for FTP `MFMT` only when the backend advertises [`FEATURE_MFMT`]
+    /// via [`supported_features`](Self::supported_features). The default returns
+    /// [`ErrorKind::CommandNotImplemented`], so backends that cannot set times need no changes.
+    async fn set_modified<P: AsRef<Path> + Send + Debug>(&self, _user: &User, _path: P, _modified: SystemTime) -> Result<()> {
+        Err(Error::from(ErrorKind::CommandNotImplemented))
     }
 
     /// Returns the entries in the directory at `path`.
