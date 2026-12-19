@@ -36,7 +36,7 @@ jobs:
           python3 --version
           openssl version
       - name: Run interoperability tests
-        run: cargo test --test real_clients -- --ignored --nocapture
+        run: cargo test --test real_clients --test passive_listen_failure -- --ignored --nocapture
 
   pam:
     runs-on: ubuntu-latest

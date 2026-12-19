@@ -35,6 +35,16 @@ where
 
 #[tracing_attributes::instrument]
 pub(crate) fn try_port_range(local_addr: SocketAddr, passive_ports: RangeInclusive<u16>) -> io::Result<TcpListener> {
+    try_port_range_with_listener(local_addr, passive_ports, |socket| socket.listen(LISTEN_BACKLOG))
+}
+
+// Keep listener creation inside the allocation attempt. Injecting this operation lets tests
+// force Linux's bind/listen collision without depending on thread scheduling.
+fn try_port_range_with_listener(
+    local_addr: SocketAddr,
+    passive_ports: RangeInclusive<u16>,
+    mut listen: impl FnMut(TcpSocket) -> io::Result<TcpListener>,
+) -> io::Result<TcpListener> {
     // A dual-stack control connection has an IPv4-mapped local address. Bind an IPv4 socket for it so the
     // passive port is bound to the same address that the PASV reply advertises.
     let ip = local_addr.ip().to_canonical();
@@ -61,7 +71,7 @@ pub(crate) fn try_port_range(local_addr: SocketAddr, passive_ports: RangeInclusi
         s.set_reuseaddr(true)?;
         // On Linux two sessions can both bind the same port with SO_REUSEADDR, and only the first
         // to listen gets it: the other's listen fails with EADDRINUSE, so it tries another port (#614).
-        listener = s.bind(std::net::SocketAddr::new(ip, port as u16)).and_then(|()| s.listen(LISTEN_BACKLOG));
+        listener = s.bind(std::net::SocketAddr::new(ip, port as u16)).and_then(|()| listen(s));
         if listener.is_ok() {
             break;
         }
@@ -199,6 +209,44 @@ mod tests {
     use super::try_port_range;
     use std::net::{Ipv4Addr, SocketAddr};
     use tokio::{io::AsyncReadExt, net::TcpStream};
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn listen_collision_retries_and_can_exhaust_attempts() {
+        use super::{BIND_RETRIES, LISTEN_BACKLOG, try_port_range_with_listener};
+        use std::io::ErrorKind;
+        use tokio::net::TcpSocket;
+
+        // Bind the competitor before either socket listens, then make it win. This
+        // forces the reported kernel failure at listen, rather than at bind.
+        for always_collide in [false, true] {
+            let mut attempts = 0;
+            let result = try_port_range_with_listener(SocketAddr::from((Ipv4Addr::LOCALHOST, 21)), 0..=0, |socket| {
+                attempts += 1;
+                if always_collide || attempts == 1 {
+                    let competitor = TcpSocket::new_v4().unwrap();
+                    competitor.set_reuseaddr(true).unwrap();
+                    competitor.bind(socket.local_addr().unwrap()).unwrap();
+                    let _winner = competitor.listen(LISTEN_BACKLOG).unwrap();
+                    let result = socket.listen(LISTEN_BACKLOG);
+                    assert_eq!(result.as_ref().unwrap_err().kind(), ErrorKind::AddrInUse);
+                    result
+                } else {
+                    socket.listen(LISTEN_BACKLOG)
+                }
+            });
+            if always_collide {
+                assert_eq!(result.unwrap_err().kind(), ErrorKind::AddrInUse);
+                assert_eq!(attempts, BIND_RETRIES - 1);
+            } else {
+                let listener = result.unwrap();
+                assert_eq!(attempts, 2);
+                let client = TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
+                let (_, peer) = listener.accept().await.unwrap();
+                assert_eq!(peer, client.local_addr().unwrap());
+            }
+        }
+    }
 
     // Two sessions must never get the same passive port: the second listener would take or reset
     // the first session's data connection.

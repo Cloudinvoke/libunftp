@@ -43,4 +43,4 @@ publish: # Publishes the lib to crates.io
 
 .PHONY: test-interop
 test-interop: # Runs opt-in real FTP client interoperability tests
-	cargo test --test real_clients -- --ignored --nocapture
+	cargo test --test real_clients --test passive_listen_failure -- --ignored --nocapture
