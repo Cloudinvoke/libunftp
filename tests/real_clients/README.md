@@ -19,7 +19,7 @@ clients and pooled-listener coverage are deliberately outside this suite.
 sudo apt-get install curl lftp wget python3 openssl
 make test-interop
 # Equivalent, or add a test-name filter to investigate a single client:
-cargo test --test real_clients -- --ignored --nocapture
+cargo test --test real_clients --test passive_listen_failure -- --ignored --nocapture
 ```
 
 Every test is ignored by default. `cargo test --workspace` compiles the suite
@@ -49,6 +49,7 @@ feature, which is enabled by default.
 
 | Test | Scenarios | Regression it detects |
 | --- | --- | --- |
+| `python_passive_listen_failure_preserves_session` (Linux, `passive_listen_failure.rs`) | Forced bind/listen collision for PASV and EPSV | Verifies ftplib receives exactly 425 and can issue NOOP on the same connection, rather than seeing EOF. |
 | `curl_transfers` | Plain EPSV, PASV, EPRT, PORT; explicit TLS 1.2, TLS 1.3 and defaults; PROT P with required reuse; PROT C; active/passive CCC with both protections | Data socket setup and TLS resumption must still work after the control stream becomes plaintext. Every successful download must equal the original bytes. |
 | `curl_epsv_through_tcp6_proxy` | IPv6 control and EPSV data connections through relays that send PROXY v1 TCP6 headers to libunftp over IPv4 | Verifies a real IPv6 client can follow the 229 reply through the proxy and receive the exact file bytes and a 226 completion reply. |
 | `python_pam_authentication` | Plain FTP and FTPS: wrong password, unknown user, locked/expired account, and required password change (530); same-connection recovery (230); denied unauthenticated download; listing, upload and exact-byte downloads (226) | Verifies both PAM authentication and account policy, transaction cleanup after rejection, and transfer permissions through a real client. Runs in the dedicated PAM CI job with the fixture below. |
@@ -168,3 +169,12 @@ Native tests also check empty passwords, retained error sources, principal
 usernames, and successful reuse after rejection. PAM account validation must
 remain separate from password authentication; removing it would allow the
 expired-account and password-change scenarios to log in incorrectly.
+
+
+The Linux-only listen-collision regression also has a Python ftplib scenario in
+`tests/passive_listen_failure.rs`. Run it with
+`cargo test --test passive_listen_failure -- --include-ignored`.
+It forces a custom Binder to lose the bind/listen race and checks the exact 425
+reply for both PASV and EPSV, followed by a successful NOOP on the same session.
+This deterministic fixture covers an ordering that ordinary concurrent client
+transfers cannot reliably reproduce.
