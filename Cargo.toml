@@ -81,7 +81,7 @@ bytes.workspace = true
 derive_more.workspace = true
 futures-util = { version = "0.3.34", default-features = false, features = ["alloc", "sink"] }
 getrandom.workspace = true
-time = { workspace = true, features = ["formatting", "macros"] }
+time = { workspace = true, features = ["formatting", "macros", "parsing"] }
 lazy_static.workspace = true
 unftp-core.workspace = true
 nix = { version = "0.32.0", default-features = false, features = ["fs"] }

@@ -9,6 +9,7 @@ use crate::server::{
 
 use bytes::Bytes;
 use std::str;
+use time::{PrimitiveDateTime, macros::format_description};
 
 /// Parse the given bytes into a [`Command`].
 ///
@@ -389,6 +390,19 @@ where
             let file = String::from_utf8_lossy(&params).to_string().into();
             Command::Mdtm { file }
         }
+        "MFMT" => {
+            let params = parse_to_eol(cmd_params)?;
+            let mut params = params.splitn(2, |&byte| byte == b' ');
+            let (Some(timestamp), Some(file)) = (params.next(), params.next()) else {
+                return Err(ParseErrorKind::InvalidCommand.into());
+            };
+            if file.is_empty() {
+                return Err(ParseErrorKind::InvalidCommand.into());
+            }
+            let modified = str::from_utf8(timestamp).ok().and_then(parse_time_val).ok_or(ParseErrorKind::InvalidCommand)?;
+            let file = String::from_utf8_lossy(file).to_string().into();
+            Command::Mfmt { modified, file }
+        }
         "SITE" => {
             let (cmd_token, cmd_params) = split_token_params(cmd_params);
             let cmd_token = normalize(cmd_token)?;
@@ -435,6 +449,24 @@ fn parse_help_site<'a>(mut words: impl Iterator<Item = &'a [u8]>) -> Result<Comm
         return Err(ParseErrorKind::InvalidCommand.into());
     }
     Ok(Command::HelpSite { command })
+}
+
+/// Parses an RFC 3659 `time-val` (`YYYYMMDDHHMMSS[.F...]`) in UTC. The syntax allows any number of
+/// fraction digits; digits beyond nanoseconds are truncated.
+fn parse_time_val(time_val: &str) -> Option<time::UtcDateTime> {
+    const NANOSECOND_DIGITS: usize = 9;
+    let (seconds, fraction) = time_val.split_once('.').unwrap_or((time_val, "0"));
+    let is_digits = |digits: &str| !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit());
+    if !is_digits(seconds) || !is_digits(fraction) {
+        return None;
+    }
+    let fraction = &fraction[..fraction.len().min(NANOSECOND_DIGITS)];
+    let nanosecond = fraction.parse::<u32>().ok()? * 10u32.pow((NANOSECOND_DIGITS - fraction.len()) as u32);
+    PrimitiveDateTime::parse(seconds, format_description!("[year][month][day][hour][minute][second]"))
+        .ok()?
+        .replace_nanosecond(nanosecond)
+        .ok()
+        .map(PrimitiveDateTime::as_utc)
 }
 
 fn split_token_params(vec: &[u8]) -> (&[u8], &[u8]) {

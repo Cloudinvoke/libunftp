@@ -9,11 +9,15 @@ use std::{
 use tokio::io::AsyncRead;
 use unftp_core::{
     auth::DefaultUser,
-    storage::{Error, ErrorKind, Fileinfo, Metadata, Result, StorageBackend},
+    storage::{Error, ErrorKind, FEATURE_MFMT, Fileinfo, Metadata, Result, StorageBackend},
 };
 
+/// When `supports_mfmt` is set, `set_modified` stores times at FAT's two-second precision so tests
+/// can tell the stored time from the requested one.
 #[derive(Debug)]
-pub struct TimestampStorage;
+pub struct TimestampStorage {
+    supports_mfmt: bool,
+}
 
 #[derive(Clone, Debug)]
 pub struct TimestampMetadata(SystemTime);
@@ -49,6 +53,16 @@ fn unsupported<T>() -> Result<T> {
 #[async_trait]
 impl StorageBackend<DefaultUser> for TimestampStorage {
     type Metadata = TimestampMetadata;
+
+    fn supported_features(&self) -> u32 {
+        if self.supports_mfmt { FEATURE_MFMT } else { 0 }
+    }
+
+    async fn set_modified<P: AsRef<Path> + Send + Debug>(&self, user: &DefaultUser, path: P, modified: SystemTime) -> Result<SystemTime> {
+        self.metadata(user, path).await?;
+        let seconds = modified.duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs();
+        Ok(SystemTime::UNIX_EPOCH + Duration::from_secs(seconds - seconds % 2))
+    }
 
     async fn metadata<P: AsRef<Path> + Send + Debug>(&self, _user: &DefaultUser, path: P) -> Result<Self::Metadata> {
         let time = match path.as_ref().file_name().and_then(|name| name.to_str()) {
@@ -103,7 +117,15 @@ impl StorageBackend<DefaultUser> for TimestampStorage {
 }
 
 pub async fn server() -> super::TestServer {
-    let server = libunftp::ServerBuilder::new(Box::new(|| TimestampStorage))
+    server_with(false).await
+}
+
+pub async fn server_with_rounding_mfmt() -> super::TestServer {
+    server_with(true).await
+}
+
+async fn server_with(supports_mfmt: bool) -> super::TestServer {
+    let server = libunftp::ServerBuilder::new(Box::new(move || TimestampStorage { supports_mfmt }))
         .passive_ports(0..=0)
         .build()
         .unwrap();

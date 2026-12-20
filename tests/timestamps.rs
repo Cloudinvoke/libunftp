@@ -1,4 +1,4 @@
-//! Protocol checks for modification times outside the calendar library's range.
+//! Protocol checks for reading and setting modification times.
 mod common;
 
 use std::time::Duration;
@@ -67,6 +67,78 @@ async fn mdtm_rejects_out_of_range_time_and_keeps_control_connection_usable() {
     assert!(client.command("NOOP").await.starts_with("200 "));
     assert_eq!(client.command("MDTM epoch").await, "213 19700101000000\r\n");
     assert_eq!(client.command("MDTM before-epoch").await, "213 19691231235959\r\n");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn mfmt_sets_the_modification_time_without_changing_contents() {
+    let server = common::TestServer::start_with(|builder| builder).await;
+    let file = server.root.0.join("a file.txt");
+    std::fs::write(&file, "unchanged").unwrap();
+    let mut client = Client::connect(&server).await;
+
+    assert!(client.command("FEAT").await.contains("\r\n MFMT\r\n"));
+    assert_eq!(
+        client.command("MFMT 20200102030405 a file.txt").await,
+        "213 Modify=20200102030405; a file.txt\r\n"
+    );
+    assert_eq!(client.command("MDTM a file.txt").await, "213 20200102030405\r\n");
+    let modified = std::fs::metadata(&file).unwrap().modified().unwrap();
+    assert_eq!(modified, std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_577_934_245));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "unchanged");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn mfmt_sets_fractional_seconds() {
+    let server = common::TestServer::start_with(|builder| builder).await;
+    let file = server.root.0.join("a file.txt");
+    std::fs::write(&file, "unchanged").unwrap();
+    let mut client = Client::connect(&server).await;
+
+    assert_eq!(
+        client.command("MFMT 20200102030405.123 a file.txt").await,
+        "213 Modify=20200102030405.123; a file.txt\r\n"
+    );
+    let modified = std::fs::metadata(&file).unwrap().modified().unwrap();
+    assert_eq!(modified, std::time::SystemTime::UNIX_EPOCH + Duration::from_millis(1_577_934_245_123));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn mfmt_reports_the_time_the_backend_stored() {
+    let server = common::timestamps::server_with_rounding_mfmt().await;
+    let mut client = Client::connect(&server).await;
+    assert_eq!(client.command("MFMT 20200102030405.123 epoch").await, "213 Modify=20200102030404; epoch\r\n");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn mfmt_rejects_malformed_input_and_unavailable_paths() {
+    let server = common::TestServer::start_with(|builder| builder).await;
+    let mut client = Client::connect(&server).await;
+
+    for command in [
+        "MFMT 2020010203040 file.txt",
+        "MFMT 20201302030405 file.txt",
+        "MFMT 20200102030405. file.txt",
+        "MFMT 20200102030405.12a file.txt",
+        "MFMT 20200102030405",
+    ] {
+        assert_eq!(client.command(command).await, "501 Invalid Parameter\r\n", "{command}");
+    }
+    for path in ["missing.txt", "../outside.txt"] {
+        let reply = client.command(&format!("MFMT 20200102030405 {path}")).await;
+        assert!(reply.starts_with("550 "), "{path}: {reply}");
+    }
+    assert!(client.command("NOOP").await.starts_with("200 "));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn mfmt_is_neither_advertised_nor_accepted_without_backend_support() {
+    let server = common::timestamps::server().await;
+    let mut client = Client::connect(&server).await;
+    assert!(!client.command("FEAT").await.contains("MFMT"));
+    assert_eq!(
+        client.command("MFMT 20200102030405 epoch").await,
+        "502 Not supported by the selected storage back-end.\r\n"
+    );
 }
 
 #[tokio::test(flavor = "current_thread")]
