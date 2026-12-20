@@ -375,8 +375,12 @@ For a release:
   ```text
   Changes in this release:
   ```
+- End each release handoff with a ready-to-post Telegram channel announcement.
+  Summarize the main user-facing changes and link the GitHub release and
+  crates.io package. Draft the text for the maintainer; do not post it unless
+  explicitly asked.
 
-Do not publish crates or create tags unless explicitly requested.
+Do not make releases, publish crates or create tags unless explicitly requested. If more than one crates needs releasing make it explicitly known to the user and ask permission.
 
 ## Guidance for future AI agents
 
