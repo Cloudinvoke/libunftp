@@ -304,6 +304,28 @@ with ftplib.FTP() as ftp:
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[ignore = "requires Python 3 with ssl support"]
+async fn python_mfmt() {
+    // Exercise ftplib's reply parsing after an upload, including backend precision loss
+    // and unsupported-operation recovery, which successful transfer tests cannot cover.
+    let filesystem = server(TlsFlags::default(), FtpsSessionReuse::Optional).await;
+    let rounding = common::timestamps::server_with_rounding_mfmt().await;
+    let unsupported = common::timestamps::server().await;
+    run(
+        "python3",
+        &[
+            "-I",
+            "-c",
+            include_str!("real_clients/mfmt.py"),
+            &filesystem.addr.port().to_string(),
+            &rounding.addr.port().to_string(),
+            &unsupported.addr.port().to_string(),
+        ],
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 #[ignore = "requires Python 3 with ftplib"]
 async fn python_timestamp_ranges() {
     let server = common::timestamps::server().await;
