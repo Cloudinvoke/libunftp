@@ -686,6 +686,28 @@ fn parse_mfmt() {
             file: "a file.txt".into()
         })
     );
+    for (input, modified) in [
+        ("MFMT 20200102030405.1 a file.txt\r\n", time::macros::utc_datetime!(2020-01-02 03:04:05.1)),
+        ("MFMT 20200102030405.123 a file.txt\r\n", time::macros::utc_datetime!(2020-01-02 03:04:05.123)),
+        ("MFMT 20200102030405.000 a file.txt\r\n", modified),
+        (
+            "MFMT 20200102030405.123456789 a file.txt\r\n",
+            time::macros::utc_datetime!(2020-01-02 03:04:05.123456789),
+        ),
+        (
+            "MFMT 20200102030405.1234567899 a file.txt\r\n",
+            time::macros::utc_datetime!(2020-01-02 03:04:05.123456789),
+        ),
+    ] {
+        assert_eq!(
+            parse(input),
+            Ok(Command::Mfmt {
+                modified,
+                file: "a file.txt".into()
+            }),
+            "{input}"
+        );
+    }
     for input in [
         "MFMT\r\n",
         "MFMT 20200102030405\r\n",
@@ -697,6 +719,12 @@ fn parse_mfmt() {
         "MFMT 20200230030405 file.txt\r\n",
         "MFMT 20200102240405 file.txt\r\n",
         "MFMT 2020-01-02T03:04:05 file.txt\r\n",
+        "MFMT 20200102030405. file.txt\r\n",
+        "MFMT 20200102030405.12a file.txt\r\n",
+        "MFMT 20200102030405.-1 file.txt\r\n",
+        "MFMT 20200102030405.1.2 file.txt\r\n",
+        "MFMT 20200102030405,123 file.txt\r\n",
+        "MFMT 2020010203040.5 file.txt\r\n",
     ] {
         assert_eq!(parse(input), Err(ParseErrorKind::InvalidCommand.into()), "{input}");
     }

@@ -8,7 +8,7 @@ use crate::{
         chancomms::ControlChanMsg,
         controlchan::{
             Reply, ReplyCode,
-            error::{ControlChanError, ControlChanErrorKind},
+            error::ControlChanError,
             handler::{CommandContext, CommandHandler},
         },
     },
@@ -16,7 +16,9 @@ use crate::{
 };
 use async_trait::async_trait;
 use std::{path::PathBuf, sync::Arc, time::SystemTime};
-use time::{UtcDateTime, macros::format_description};
+use time::{UtcDateTime, format_description::FormatItem, macros::format_description};
+
+const RFC3659_TIME: &[FormatItem<'_>] = format_description!("[year][month][day][hour][minute][second]");
 
 #[derive(Debug)]
 pub struct Mfmt {
@@ -41,6 +43,17 @@ fn system_time(utc: UtcDateTime) -> Option<SystemTime> {
     }
 }
 
+/// Formats a time as an RFC 3659 `time-val`, with a fractional part only when it has sub-seconds.
+fn format_time(modified: SystemTime) -> Option<String> {
+    let modified = super::utc_from_system_time(modified)?;
+    let mut formatted = modified.format(RFC3659_TIME).ok()?;
+    if modified.nanosecond() > 0 {
+        formatted.push('.');
+        formatted.push_str(format!("{:09}", modified.nanosecond()).trim_end_matches('0'));
+    }
+    Some(formatted)
+}
+
 #[async_trait]
 impl<Storage, User> CommandHandler<Storage, User> for Mfmt
 where
@@ -55,22 +68,26 @@ where
         let Some(modified) = system_time(self.modified) else {
             return Ok(Reply::new(ReplyCode::ParameterSyntaxError, "Modification time is out of range"));
         };
-        let timestamp = self
-            .modified
-            .format(format_description!("[year][month][day][hour][minute][second]"))
-            .map_err(|_| ControlChanError::new(ControlChanErrorKind::InternalServerError))?;
-        let success = Reply::new(ReplyCode::FileStatus, format!("Modify={timestamp}; {}", self.path.display()));
 
         let session = args.session.lock().await;
         let user = session.user.clone();
         let storage = Arc::clone(&session.storage);
         let path = session.cwd.join(&self.path);
+        let file = self.path.clone();
         let tx = args.tx_control_chan.clone();
         let logger = args.logger;
 
         tokio::spawn(async move {
             let message = match storage.set_modified((*user).as_ref().unwrap(), &path, modified).await {
-                Ok(()) => ControlChanMsg::CommandChannelReply(success),
+                // draft-somers-ftp-mfxx-04 section 3.1: the reply carries the time actually stored,
+                // which can differ from the requested one.
+                Ok(stored) => ControlChanMsg::CommandChannelReply(match format_time(stored) {
+                    Some(stored) => Reply::new(ReplyCode::FileStatus, format!("Modify={stored}; {}", file.display())),
+                    None => {
+                        slog::warn!(logger, "MFMT: The modification time stored for {:?} is out of range", path);
+                        Reply::new(ReplyCode::LocalError, "Modification time was set but is out of range")
+                    }
+                }),
                 Err(err) => {
                     slog::warn!(logger, "MFMT: Failed to set the modification time of {:?}: {}", path, err);
                     ControlChanMsg::StorageError(err)

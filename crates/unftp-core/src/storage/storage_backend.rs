@@ -260,7 +260,11 @@ pub trait StorageBackend<User: UserDetail>: Send + Sync + Debug {
     /// The server calls this for FTP `MFMT` only when the backend advertises [`FEATURE_MFMT`]
     /// via [`supported_features`](Self::supported_features). The default returns
     /// [`ErrorKind::CommandNotImplemented`], so backends that cannot set times need no changes.
-    async fn set_modified<P: AsRef<Path> + Send + Debug>(&self, _user: &User, _path: P, _modified: SystemTime) -> Result<()> {
+    ///
+    /// On success, returns the modification time actually stored, which can differ from
+    /// `modified` when the backend rounds it to its precision or adjusts it to its supported range.
+    /// The server reports this value to the client.
+    async fn set_modified<P: AsRef<Path> + Send + Debug>(&self, _user: &User, _path: P, _modified: SystemTime) -> Result<SystemTime> {
         Err(Error::from(ErrorKind::CommandNotImplemented))
     }
 

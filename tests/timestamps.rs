@@ -88,11 +88,39 @@ async fn mfmt_sets_the_modification_time_without_changing_contents() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn mfmt_sets_fractional_seconds() {
+    let server = common::TestServer::start_with(|builder| builder).await;
+    let file = server.root.0.join("a file.txt");
+    std::fs::write(&file, "unchanged").unwrap();
+    let mut client = Client::connect(&server).await;
+
+    assert_eq!(
+        client.command("MFMT 20200102030405.123 a file.txt").await,
+        "213 Modify=20200102030405.123; a file.txt\r\n"
+    );
+    let modified = std::fs::metadata(&file).unwrap().modified().unwrap();
+    assert_eq!(modified, std::time::SystemTime::UNIX_EPOCH + Duration::from_millis(1_577_934_245_123));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn mfmt_reports_the_time_the_backend_stored() {
+    let server = common::timestamps::server_with_rounding_mfmt().await;
+    let mut client = Client::connect(&server).await;
+    assert_eq!(client.command("MFMT 20200102030405.123 epoch").await, "213 Modify=20200102030404; epoch\r\n");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn mfmt_rejects_malformed_input_and_unavailable_paths() {
     let server = common::TestServer::start_with(|builder| builder).await;
     let mut client = Client::connect(&server).await;
 
-    for command in ["MFMT 2020010203040 file.txt", "MFMT 20201302030405 file.txt", "MFMT 20200102030405"] {
+    for command in [
+        "MFMT 2020010203040 file.txt",
+        "MFMT 20201302030405 file.txt",
+        "MFMT 20200102030405. file.txt",
+        "MFMT 20200102030405.12a file.txt",
+        "MFMT 20200102030405",
+    ] {
         assert_eq!(client.command(command).await, "501 Invalid Parameter\r\n", "{command}");
     }
     for path in ["missing.txt", "../outside.txt"] {

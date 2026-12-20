@@ -202,7 +202,7 @@ impl<User: UserDetail> StorageBackend<User> for Filesystem {
     }
 
     #[tracing_attributes::instrument]
-    async fn set_modified<P: AsRef<Path> + Send + Debug>(&self, _user: &User, path: P, modified: SystemTime) -> Result<()> {
+    async fn set_modified<P: AsRef<Path> + Send + Debug>(&self, _user: &User, path: P, modified: SystemTime) -> Result<SystemTime> {
         let path = strip_prefixes(path.as_ref());
         cap_fs::set_modified(self.root_fd.clone(), path, modified)
             .await

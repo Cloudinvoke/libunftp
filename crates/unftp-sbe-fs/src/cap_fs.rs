@@ -35,13 +35,15 @@ pub async fn open_with<P: AsRef<Path>>(root: Arc<cap_std::fs::Dir>, path: P, opt
     asyncify(move || root.open_with(path, &options)).await
 }
 
-/// Sets the modification time of a file. The file is opened for writing, without truncating it,
-/// because Windows needs write access to change file times.
-pub async fn set_modified<P: AsRef<Path>>(root: Arc<cap_std::fs::Dir>, path: P, modified: SystemTime) -> io::Result<()> {
+/// Sets the modification time of a file and returns the time the filesystem stored. The file is
+/// opened for writing, without truncating it, because Windows needs write access to change file
+/// times.
+pub async fn set_modified<P: AsRef<Path>>(root: Arc<cap_std::fs::Dir>, path: P, modified: SystemTime) -> io::Result<SystemTime> {
     let path = path.as_ref().to_owned();
     asyncify(move || {
-        let file = root.open_with(path, cap_std::fs::OpenOptions::new().write(true))?;
-        file.into_std().set_modified(modified)
+        let file = root.open_with(path, cap_std::fs::OpenOptions::new().write(true))?.into_std();
+        file.set_modified(modified)?;
+        file.metadata()?.modified()
     })
     .await
 }
