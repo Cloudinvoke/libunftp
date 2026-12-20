@@ -375,6 +375,13 @@ For a release:
   ```text
   Changes in this release:
   ```
+- Include a `### Thanks to our contributors` section in every GitHub release,
+  following the change summary. Verify contributor handles and their specific
+  work against merged pull requests or commit history, including meaningful
+  tests, documentation, and release preparation. Link the relevant pull
+  requests where available, and close with a short thank-you to everyone who
+  helped improve the released crate. Do this for each crate when a release
+  publishes more than one.
 - End each release handoff with a ready-to-post Telegram channel announcement.
   Summarize the main user-facing changes and link the GitHub release and
   crates.io package. Draft the text for the maintainer; do not post it unless
