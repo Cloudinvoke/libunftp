@@ -45,6 +45,12 @@ pub async fn main() {
 }
 ```
 
+The account that the server authenticates with needs access to the objects in the bucket, for
+which the `roles/storage.objectUser` role suffices. When using a custom role, note that renaming a
+file requires `storage.objects.get`, `storage.objects.create` and either `storage.objects.move` or
+`storage.objects.delete`. Replacing an existing file always requires `storage.objects.delete`. Files
+can be renamed, directories cannot.
+
 For other authentication methods, see [`AuthMethod`](https://docs.rs/unftp-sbe-gcs/latest/unftp_sbe_gcs/options/enum.AuthMethod.html).
 For more usage information, see the [example](https://github.com/Cloudinvoke/libunftp/tree/master/crates/unftp-sbe-gcs/examples)
 and the [backend API documentation](https://docs.rs/unftp-sbe-gcs/latest/unftp_sbe_gcs/).
