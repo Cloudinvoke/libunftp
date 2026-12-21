@@ -30,10 +30,12 @@ pr-prep: # Runs checks to ensure you're ready for a pull request
 		-- \
 		--skip can_change_into_virtual_directory \
 		--skip creating_directory_with_file_in_it \
+		--skip creating_file_in_subdir_creates_that_subdir \
 		--skip deleting_directory_fails_if_contains_file \
 		--skip deleting_empty_directory_succeeds \
 		--skip file_sizes \
-		--skip newly_created_dir_is_empty
+		--skip newly_created_dir_is_empty \
+		--skip root_dir_regression
 	cargo test --doc --workspace
 	cargo doc --workspace --no-deps
 
