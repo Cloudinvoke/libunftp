@@ -1,0 +1,44 @@
+name: audit
+
+# Reports known vulnerabilities in our dependencies before downstream users find them in their own
+# audits (#650). This is a separate workflow because advisories appear independently of our changes:
+# it runs weekly, and on pull requests only when they change dependencies, so that a new advisory
+# does not fail unrelated work.
+
+on:
+  push:
+    branches:
+      - master
+    paths:
+      - '**/Cargo.toml'
+      - .github/workflows/audit.yml
+  pull_request:
+    branches:
+      - master
+    paths:
+      - '**/Cargo.toml'
+      - .github/workflows/audit.yml
+  schedule:
+    - cron: '17 6 * * 1'
+
+permissions:
+  contents: read
+
+jobs:
+
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v3
+        with:
+          persist-credentials: false
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --locked
+      # Cargo.lock is not committed, so this checks the newest compatible versions, which is what a
+      # downstream project gets after `cargo update`.
+      - name: Generate the lockfile
+        run: cargo generate-lockfile
+      # Vulnerabilities fail the job. Other advisories, such as unmaintained crates, are only listed.
+      - name: Audit dependencies
+        run: cargo audit
