@@ -3,7 +3,7 @@ use async_trait::async_trait;
 use crate::{
     auth::UserDetail,
     server::{
-        Command, ControlChanErrorKind, Event, Reply, ReplyCode, controlchan::error::ControlChanError, controlchan::middleware::ControlChanMiddleware,
+        Command, Event, Reply, ReplyCode, controlchan::error::ControlChanError, controlchan::middleware::ControlChanMiddleware,
         ftpserver::options::FtpsRequired, session::SharedSession,
     },
     storage::{Metadata, StorageBackend},
@@ -68,10 +68,9 @@ where
                     }
                     (false, Event::Command(Command::Pass { password })) => {
                         match username {
-                            None => {
-                                // Should not happen, username should have already been provided.
-                                Err(ControlChanError::new(ControlChanErrorKind::IllegalState))
-                            }
+                            // Clients that do not wait for replies send PASS after a refused USER. The
+                            // password may belong to an account, so refuse it as FtpsRequired::All does.
+                            None => Ok(Reply::new(ReplyCode::FtpsRequired, "A TLS connection is required on the control channel")),
                             Some(username) => {
                                 if is_anonymous_user(username)? {
                                     self.next.handle(Event::Command(Command::Pass { password })).await

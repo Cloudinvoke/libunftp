@@ -618,6 +618,59 @@ async fn legacy_passive_mode_skips_mismatched_ip_and_accepts_legitimate_client()
     .unwrap();
 }
 
+/// Checks `ftps_required` for the control channel. A name or password must not get past the server
+/// in plaintext when the policy asks for TLS, and a refusal must leave the session usable, so that
+/// the client can still switch to TLS and log in.
+#[tokio::test(flavor = "current_thread")]
+async fn control_tls_requirement_covers_the_whole_login() {
+    use libunftp::options::FtpsRequired;
+
+    for requirement in [FtpsRequired::All, FtpsRequired::Accounts, FtpsRequired::None] {
+        let root = TempRoot::new("control_tls_policy");
+        let path = root.0.clone();
+        let server = ServerBuilder::new(Box::new(move || Filesystem::new(path.clone()).unwrap()))
+            .ftps(CERTS, KEY)
+            .ftps_required(requirement, FtpsRequired::None)
+            .build()
+            .unwrap();
+        let addr = start_ephemeral_server(server).await;
+        tokio::task::spawn_blocking(move || {
+            for username in ["account", "anonymous"] {
+                let context = format!("{requirement:?} {username}");
+                let required = requirement == FtpsRequired::All || (requirement == FtpsRequired::Accounts && username != "anonymous");
+                let mut stream = TcpStream::connect(addr).unwrap();
+                stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                assert!(read_line(&mut stream).unwrap().starts_with("220"));
+
+                let user_reply = plain_cmd(&mut stream, &format!("USER {username}"));
+                let pass_reply = plain_cmd(&mut stream, "PASS test");
+                let pwd_reply = plain_cmd(&mut stream, "PWD");
+                if !required {
+                    assert!(user_reply.starts_with("331"), "{context}: {user_reply:?}");
+                    assert!(pass_reply.starts_with("230"), "{context}: {pass_reply:?}");
+                    assert!(pwd_reply.starts_with("257"), "{context}: {pwd_reply:?}");
+                    continue;
+                }
+                assert!(user_reply.starts_with("534"), "{context}: {user_reply:?}");
+                assert!(pass_reply.starts_with("534"), "{context}: {pass_reply:?}");
+                assert!(pwd_reply.starts_with("530"), "{context}: {pwd_reply:?}");
+
+                // The same connection can still log in once it uses TLS.
+                assert!(plain_cmd(&mut stream, "AUTH TLS").starts_with("234"), "{context}");
+                let mut tls = ClientConnection::new(client_config(), ServerName::try_from("localhost").unwrap()).unwrap();
+                let mut channel = rustls::Stream::new(&mut tls, &mut stream);
+                for (command, code) in [("PWD", "530"), (&*format!("USER {username}"), "331"), ("PASS test", "230"), ("PWD", "257")] {
+                    channel.write_all(format!("{command}\r\n").as_bytes()).unwrap();
+                    let reply = read_line(&mut channel).unwrap();
+                    assert!(reply.starts_with(code), "{context} {command} over TLS: {reply:?}");
+                }
+            }
+        })
+        .await
+        .unwrap();
+    }
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn data_tls_requirement_covers_setup_transfers_and_downgrades() {
     use libunftp::options::FtpsRequired;
