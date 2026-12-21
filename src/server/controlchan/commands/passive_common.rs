@@ -12,7 +12,7 @@ use crate::{
     storage::{Metadata, StorageBackend},
 };
 use async_trait::async_trait;
-use std::{fmt::Debug, io, net::SocketAddr, ops::RangeInclusive, time::Duration};
+use std::{fmt::Debug, io, net::SocketAddr, ops::RangeInclusive, sync::Arc, time::Duration};
 use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpSocket};
 use tokio::sync::{
@@ -22,7 +22,11 @@ use tokio::sync::{
 
 const BIND_RETRIES: u8 = 10;
 const LISTEN_BACKLOG: u32 = 1024;
+#[cfg(not(test))]
 const PASSIVE_ACCEPT_TIMEOUT: Duration = Duration::from_secs(15);
+// The unit tests below wait for this timeout.
+#[cfg(test)]
+const PASSIVE_ACCEPT_TIMEOUT: Duration = Duration::from_secs(1);
 
 #[async_trait]
 pub(crate) trait LegacyReplyProducer<Storage, User>: Send + Sync + Debug
@@ -83,7 +87,7 @@ fn try_port_range_with_listener(
 // modifies the session by adding channels that are used to communicate with the data connection
 // processing loop.
 #[tracing_attributes::instrument]
-pub(crate) async fn setup_inter_loop_comms<S, U>(session: SharedSession<S, U>, control_loop_tx: Sender<ControlChanMsg>)
+async fn setup_inter_loop_comms<S, U>(session: SharedSession<S, U>, control_loop_tx: Sender<ControlChanMsg>)
 where
     U: UserDetail + 'static,
     S: StorageBackend<U> + 'static,
@@ -100,10 +104,50 @@ where
     session.control_msg_tx = Some(control_loop_tx);
 }
 
+// Returns the reply to a command that gave up an awaited data connection. If a transfer command was
+// waiting for that connection, `transfer_reply` completes it first: after its 150 reply it still needs
+// a completion reply, and replies are sent in the order of the commands
+// ([RFC 959 section 5.4](https://www.rfc-editor.org/rfc/rfc959#section-5.4)). A handler returns only
+// one reply, so in that case the reply to the command itself follows as a message to the control loop.
+pub(super) fn complete_waiting_transfer(tx: Sender<ControlChanMsg>, transfer_was_waiting: bool, transfer_reply: Reply, reply: Reply) -> Reply {
+    if !transfer_was_waiting {
+        return reply;
+    }
+    tokio::spawn(async move {
+        // This only fails if the control connection is gone, and the reply with it.
+        let _ = tx.send(ControlChanMsg::CommandChannelReply(reply)).await;
+    });
+    transfer_reply
+}
+
+// The completion reply for a transfer command whose data connection was never opened.
+pub(super) fn not_connected_reply() -> Reply {
+    Reply::new(ReplyCode::CantOpenDataConnection, "Data connection was not opened")
+}
+
+// Opens a data port for PASV or EPSV, in place of one that the client asked for earlier and did not use.
+#[tracing_attributes::instrument]
+pub(super) async fn handle<S, U, T>(cmd: &T, args: CommandContext<S, U>, command: PassiveCommand) -> Result<Reply, ControlChanError>
+where
+    U: UserDetail + 'static,
+    S: StorageBackend<U> + 'static,
+    S::Metadata: Metadata,
+    T: LegacyReplyProducer<S, U>,
+{
+    let tx_control_chan = args.tx_control_chan.clone();
+    // Close the previous port before opening one, as the passive port range may have no other.
+    let transfer_was_waiting = args.session.lock().await.cancel_awaited_data_connection().await;
+    let reply = match args.tx_prebound_loop.clone() {
+        Some(tx) => handle_delegated_mode(args, tx, command).await,
+        None => handle_legacy_mode(cmd, args).await,
+    }?;
+    Ok(complete_waiting_transfer(tx_control_chan, transfer_was_waiting, not_connected_reply(), reply))
+}
+
 // For legacy mode we choose a data port here and start listening on it while letting the control
 // channel know (via method return) what the address is that the client should connect to.
 #[tracing_attributes::instrument]
-pub(crate) async fn handle_legacy_mode<S, U, T>(cmd: &T, args: CommandContext<S, U>) -> Result<Reply, ControlChanError>
+async fn handle_legacy_mode<S, U, T>(cmd: &T, args: CommandContext<S, U>) -> Result<Reply, ControlChanError>
 where
     U: UserDetail + 'static,
     S: StorageBackend<U> + 'static,
@@ -134,10 +178,15 @@ where
     };
     if can_accept_connection {
         setup_inter_loop_comms(args.session.clone(), args.tx_control_chan.clone()).await;
-        let control_ip = args.session.lock().await.client_addr().ip();
+        // The session stays locked until it has the handle of the task, so the task can't end first.
+        let mut session = args.session.lock().await;
+        let control_ip = session.client_addr().ip();
+        // The task must not keep the session alive: dropping the session is what closes the port when
+        // the control connection ends.
+        let weak_session = Arc::downgrade(&args.session);
         // Open the data connection in a new task and process it.
         // We cannot await this since we first need to let the client know where to connect :-)
-        tokio::spawn(async move {
+        session.passive_listener = Some(tokio::spawn(async move {
             // Timeout if the client doesn't connect to the socket in a while, to avoid leaving the socket hanging open permanently.
             // Keep accepting until the deadline if a peer from a mismatched IP races the client.
             let deadline = tokio::time::Instant::now() + PASSIVE_ACCEPT_TIMEOUT;
@@ -157,8 +206,12 @@ where
                             }
                             continue;
                         }
-                        datachan::spawn_processing(args.logger, args.session, socket, None).await;
-                        break;
+                        if let Some(session) = weak_session.upgrade() {
+                            // Pass the address on, as asking the socket for it fails if the client has reset
+                            // the connection. The session would then keep waiting for a connection.
+                            datachan::spawn_processing(args.logger, session, socket, Some(peer_addr.ip())).await;
+                        }
+                        return;
                     }
                     Ok(Err(e)) => {
                         slog::error!(args.logger, "Error waiting for data connection: {}", e);
@@ -170,7 +223,21 @@ where
                     }
                 }
             }
-        });
+
+            // Nobody can connect anymore, so let the next transfer command fail with 425 instead of
+            // waiting forever, and do the same for one that is waiting already.
+            drop(listener);
+            let Some(session) = weak_session.upgrade() else { return };
+            let transfer_was_waiting = {
+                let mut session = session.lock().await;
+                // Detach this task first, or it would cancel itself.
+                session.passive_listener = None;
+                session.cancel_awaited_data_connection().await
+            };
+            if transfer_was_waiting && let Err(err) = args.tx_control_chan.send(ControlChanMsg::CommandChannelReply(not_connected_reply())).await {
+                slog::warn!(args.logger, "Could not notify control channel of the missing data connection: {}", err);
+            }
+        }));
     }
 
     Ok(reply)
@@ -179,18 +246,12 @@ where
 // For delegated mode, we prepare the session and let the listener loop know (via channel) that it
 // should choose a data port and check for connections on it.
 #[tracing_attributes::instrument]
-pub(crate) async fn handle_delegated_mode<S, U>(
-    args: CommandContext<S, U>,
-    tx: SwitchboardSender<S, U>,
-    command: PassiveCommand,
-) -> Result<Reply, ControlChanError>
+async fn handle_delegated_mode<S, U>(args: CommandContext<S, U>, tx: SwitchboardSender<S, U>, command: PassiveCommand) -> Result<Reply, ControlChanError>
 where
     U: UserDetail + 'static,
     S: StorageBackend<U> + 'static,
     S::Metadata: Metadata,
 {
-    setup_inter_loop_comms(args.session.clone(), args.tx_control_chan).await;
-
     let (oneshot_tx, oneshot_rx) = oneshot::channel::<Result<Reply, PortAllocationError>>();
 
     tx.send(SwitchboardMessage::AssignDataPortCommand(args.session.clone(), command, oneshot_tx))
@@ -198,7 +259,12 @@ where
         .map_err(|_| ControlChanErrorKind::InternalServerError)?;
 
     match oneshot_rx.await {
-        Ok(Ok(reply)) => Ok(reply),
+        Ok(Ok(reply)) => {
+            // Not any earlier: until the port is assigned, the previous one still leads to this session,
+            // and a late connection to it would be taken for the new one.
+            setup_inter_loop_comms(args.session, args.tx_control_chan).await;
+            Ok(reply)
+        }
         Ok(Err(_)) => Ok(Reply::new(ReplyCode::CantOpenDataConnection, "Could not allocate passive port")),
         Err(_) => Ok(Reply::new(ReplyCode::CantOpenDataConnection, "Internal error: Channel closed")),
     }
@@ -206,9 +272,120 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::try_port_range;
-    use std::net::{Ipv4Addr, SocketAddr};
-    use tokio::{io::AsyncReadExt, net::TcpStream};
+    use super::{PASSIVE_ACCEPT_TIMEOUT, try_port_range};
+    use crate::ServerBuilder;
+    use std::{
+        net::{Ipv4Addr, SocketAddr},
+        time::Duration,
+    };
+    use tokio::{
+        io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+        net::{TcpListener, TcpStream},
+    };
+    use unftp_core::auth::DefaultUser;
+    use unftp_sbe_fs::Filesystem;
+
+    // These tests of the accept timeout are here and not in `tests/`, because only here is it short.
+    struct Client(BufReader<TcpStream>);
+
+    impl Client {
+        // Logs in to a server of its own, which serves the source of this crate.
+        async fn log_in() -> Self {
+            let server = ServerBuilder::<Filesystem, DefaultUser>::new(Box::new(|| Filesystem::new(env!("CARGO_MANIFEST_DIR")).unwrap()))
+                .build()
+                .unwrap();
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+            let control = TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
+            let (stream, _) = listener.accept().await.unwrap();
+            tokio::spawn(async move { server.service(stream).await });
+            let mut client = Client(BufReader::new(control));
+            assert!(client.reply().await.starts_with("220 "));
+            assert!(client.command("USER anonymous").await.starts_with("331 "));
+            assert!(client.command("PASS anonymous").await.starts_with("230 "));
+            client
+        }
+
+        async fn reply(&mut self) -> String {
+            let mut line = String::new();
+            tokio::time::timeout(PASSIVE_ACCEPT_TIMEOUT * 5, self.0.read_line(&mut line))
+                .await
+                .expect("no reply")
+                .unwrap();
+            line
+        }
+
+        async fn command(&mut self, command: &str) -> String {
+            self.0.get_mut().write_all(format!("{command}\r\n").as_bytes()).await.unwrap();
+            self.reply().await
+        }
+
+        async fn epsv(&mut self) -> SocketAddr {
+            let reply = self.command("EPSV").await;
+            assert!(reply.starts_with("229 "), "{reply}");
+            (Ipv4Addr::LOCALHOST, reply.split('|').nth(3).unwrap().parse().unwrap()).into()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_transfer_command_after_the_accept_timeout_gets_425() {
+        let mut client = Client::log_in().await;
+        let addr = client.epsv().await;
+        tokio::time::sleep(PASSIVE_ACCEPT_TIMEOUT + Duration::from_millis(500)).await;
+        assert!(TcpStream::connect(addr).await.is_err());
+        assert!(client.command("NLST").await.starts_with("425 "));
+
+        let addr = client.epsv().await;
+        let _data = TcpStream::connect(addr).await.unwrap();
+        assert!(client.command("NLST").await.starts_with("150 "));
+        assert!(client.reply().await.starts_with("226 "));
+    }
+
+    // A client may send the transfer command first and connect later. If it never connects, RFC 959
+    // section 5.4 lists 425 as a completion reply after 150.
+    #[tokio::test]
+    async fn a_transfer_command_waiting_at_the_accept_timeout_gets_425_once() {
+        let mut client = Client::log_in().await;
+        client.epsv().await;
+        assert!(client.command("NLST").await.starts_with("150 "));
+        assert!(client.reply().await.starts_with("425 "));
+        assert!(client.command("NOOP").await.starts_with("200 "));
+        assert!(client.command("NLST").await.starts_with("425 "));
+    }
+
+    // Whether the server still accepts these connections is a matter of luck. In both cases each
+    // command must get its replies, and the listing must be complete if the reply says so.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_connection_at_the_accept_timeout_works_or_gets_425() {
+        let clients: Vec<_> = (0..40)
+            .map(|i| {
+                tokio::spawn(async move {
+                    let mut client = Client::log_in().await;
+                    let addr = client.epsv().await;
+                    let connect_at = tokio::time::Instant::now() + PASSIVE_ACCEPT_TIMEOUT - Duration::from_millis(10) + Duration::from_micros(500) * i;
+                    let command_first = i % 2 == 0;
+                    if command_first {
+                        assert!(client.command("NLST").await.starts_with("150 "));
+                    }
+                    tokio::time::sleep_until(connect_at).await;
+                    let data = TcpStream::connect(addr).await;
+                    let mut reply = if command_first { client.reply().await } else { client.command("NLST").await };
+                    if reply.starts_with("150 ") {
+                        reply = client.reply().await;
+                    }
+                    if !reply.starts_with("425 ") {
+                        assert!(reply.starts_with("226 "), "{reply}");
+                        let mut listing = String::new();
+                        data.unwrap().read_to_string(&mut listing).await.unwrap();
+                        assert!(listing.contains("Cargo.toml"));
+                    }
+                    assert!(client.command("NOOP").await.starts_with("200 "));
+                })
+            })
+            .collect();
+        for client in clients {
+            client.await.unwrap();
+        }
+    }
 
     #[cfg(target_os = "linux")]
     #[tokio::test]

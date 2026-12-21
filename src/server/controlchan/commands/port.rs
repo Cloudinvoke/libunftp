@@ -18,13 +18,10 @@
 
 use crate::{
     auth::UserDetail,
-    server::{
-        controlchan::{
-            Reply, ReplyCode,
-            error::ControlChanError,
-            handler::{CommandContext, CommandHandler},
-        },
-        datachan,
+    server::controlchan::{
+        Reply, ReplyCode,
+        error::ControlChanError,
+        handler::{CommandContext, CommandHandler},
     },
     storage::{Metadata, StorageBackend},
 };
@@ -91,9 +88,7 @@ where
             Ok(s) => s,
         };
 
-        super::active_common::setup_inter_loop_comms(session.clone(), tx).await;
-        datachan::spawn_processing(logger, session, stream, None).await;
-
-        Ok(Reply::new(ReplyCode::CommandOkay, "PORT command successful"))
+        let reply = Reply::new(ReplyCode::CommandOkay, "PORT command successful");
+        Ok(super::active_common::use_data_connection(logger, session, tx, stream, reply).await)
     }
 }
