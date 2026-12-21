@@ -3,6 +3,7 @@
 ### Unreleased
 
 - Add the `MFMT` command, which sets the modification time of a file so backup and sync clients can keep source timestamps after upload. Timestamps may carry fractional seconds, and the reply reports the time the backend actually stored. Storage backends opt in with the new `FEATURE_MFMT` flag and `StorageBackend::set_modified`, which returns that stored time. The default method returns `CommandNotImplemented`, so external backends keep compiling, and the server only advertises and accepts `MFMT` for backends that set the flag. `unftp-sbe-fs` supports it ([#623](https://github.com/Cloudinvoke/libunftp/issues/623)).
+- Apply a `REST` offset to one transfer command only, even if that transfer fails. The offset used to survive a failure, so a client's next plain `STOR` was written at the old offset, corrupting the file while reporting success, and its next `RETR` left out the start of the file.
 
 ### libunftp 0.27.2
 

@@ -42,6 +42,18 @@ for secure in (False, True):
         data = bytearray()
         ftp.retrbinary('RETR renamed', data.extend, rest=6)
         assert data == b'world', data
+        # ftplib does not send REST 0 after a failure, so an offset the server kept would
+        # leave the old prefix in front of this upload.
+        try:
+            ftp.retrbinary('RETR missing', data.extend, rest=6)
+        except ftplib.error_perm as error:
+            assert str(error).startswith('550 '), error
+        else:
+            raise AssertionError('RETR accepted a missing path')
+        ftp.storbinary('STOR renamed', io.BytesIO(b'replaced'))
+        data = bytearray()
+        ftp.retrbinary('RETR renamed', data.extend)
+        assert data == b'replaced', data
         ftp.delete('renamed')
         ftp.cwd('..')
         ftp.rmd('directory')

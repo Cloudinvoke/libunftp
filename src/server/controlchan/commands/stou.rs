@@ -32,11 +32,13 @@ where
         let filename: &Path = std::path::Path::new(&uuid);
         let path: String = session.cwd.join(filename).to_string_lossy().to_string();
         let logger = args.logger;
+        let start_pos = std::mem::take(&mut session.start_pos);
         match session.data_cmd_tx.take() {
             Some(tx) => {
                 let request = DataChanRequest {
                     command: DataChanCmd::Stor { path },
                     data_tls: session.data_tls,
+                    start_pos,
                 };
                 tokio::spawn(async move {
                     if let Err(err) = tx.send(request).await {

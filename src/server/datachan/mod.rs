@@ -64,8 +64,9 @@ where
                 if !request.data_tls {
                     self.tls_policy.ftps_mode = FtpsConfig::Off;
                 }
-                let session = session_arc.lock().await;
-                self.handle_incoming(DataChanMsg::ExternalCommand(request.command), session.start_pos).await;
+                // Held until the transfer ends, so that later commands wait for it.
+                let _session = session_arc.lock().await;
+                self.handle_incoming(DataChanMsg::ExternalCommand(request.command), request.start_pos).await;
             },
             Some(_) = data_abort_rx.recv() => {
                 self.handle_incoming(DataChanMsg::Abort, 0).await;
