@@ -35,6 +35,14 @@
 //! }
 //! ```
 //!
+//! # Permissions
+//!
+//! The account that libunftp authenticates with needs access to the objects in the bucket. The
+//! `roles/storage.objectUser` role covers all supported FTP commands. When using a custom role, note
+//! that renaming a file requires `storage.objects.get` (the server looks the file up first),
+//! `storage.objects.create` and either `storage.objects.move` or `storage.objects.delete`. Replacing
+//! an existing file always requires `storage.objects.delete`.
+//!
 
 // FIXME: error mapping from GCS/hyper is minimalistic, mostly PermanentError. Do proper mapping and better reporting (temporary failures too!)
 
@@ -180,10 +188,15 @@ impl<User: UserDetail> StorageBackend<User> for CloudStorage {
         self.gcs.mkd(path).await
     }
 
+    /// Atomically renames a file, replacing an existing file at `to`.
+    ///
+    /// Directories cannot be renamed: they are merely a shared prefix of object names, so GCS has
+    /// no atomic operation for them in a bucket without hierarchical namespace.
+    ///
+    /// See the [crate documentation](crate#permissions) for the IAM permissions that this needs.
     #[tracing_attributes::instrument]
-    async fn rename<P: AsRef<Path> + Send + Debug>(&self, _user: &User, _from: P, _to: P) -> Result<(), Error> {
-        // TODO: implement this
-        Err(Error::from(ErrorKind::CommandNotImplemented))
+    async fn rename<P: AsRef<Path> + Send + Debug>(&self, _user: &User, from: P, to: P) -> Result<(), Error> {
+        self.gcs.move_object(from, to).await
     }
 
     #[tracing_attributes::instrument]

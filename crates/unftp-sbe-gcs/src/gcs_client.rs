@@ -201,6 +201,39 @@ impl GcsClient {
         Ok(())
     }
 
+    /// Renames one object with the `Objects: move` API. GCS does this atomically, so unlike a copy
+    /// followed by a delete it cannot leave both names, or neither, behind when it fails halfway.
+    ///
+    /// See <https://cloud.google.com/storage/docs/json_api/v1/objects/move>
+    pub async fn move_object<P: AsRef<Path>>(&self, from: P, to: P) -> Result<(), Error> {
+        // The root is not an object. With a bucket root configured its name would resolve to an
+        // object next to that root, so a file moved there would disappear from the FTP user's view.
+        if Self::path_is_root(&from) {
+            return Err(Error::from(ErrorKind::PermanentFileNotAvailable));
+        }
+        if Self::path_is_root(&to) {
+            return Err(Error::from(ErrorKind::FileNameNotAllowedError));
+        }
+
+        let source = self.path_str(&from, TrailingSlash::Trim)?;
+        let destination = self.path_str(&to, TrailingSlash::Trim)?;
+
+        // GCS rejects a move of an object onto itself, but POSIX rename() and thus the filesystem
+        // back-end treat it as a successful no-op, provided that the file exists.
+        if source == destination {
+            return self.item(from).await.map(|_| ());
+        }
+
+        let uri = make_uri(format!(
+            "{}/storage/v1/b/{}/o/{}/moveTo/o/{}",
+            self.base_url, self.bucket_name, source, destination,
+        ))?;
+
+        self.http_post_raw(uri, None, &[(header::CONTENT_LENGTH.as_str(), "0")]).await?;
+
+        Ok(())
+    }
+
     pub async fn mkd<P: AsRef<Path>>(&self, path: P) -> Result<(), Error> {
         let uri = make_uri(format!(
             "{}/upload/storage/v1/b/{}/o?uploadType=media&name={}",
@@ -351,6 +384,8 @@ impl GcsClient {
         // Return retryable error if there's a connection error to GCS
         if !response.status().is_success() {
             let err_kind = match response.status().as_u16() {
+                // An invalid object name or an unmet condition stays wrong when the client retries.
+                400 | 412 => ErrorKind::PermanentFileNotAvailable,
                 404 => ErrorKind::PermanentFileNotAvailable,
                 401 | 403 => ErrorKind::PermissionDenied,
                 429 => ErrorKind::TransientFileNotAvailable,
