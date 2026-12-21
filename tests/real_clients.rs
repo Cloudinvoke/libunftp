@@ -9,7 +9,8 @@ mod common;
 
 use common::TestServer;
 use libunftp::options::{
-    ActivePassiveMode, FtpsClientAuth, FtpsRequired, FtpsSessionReuse, Reply, ReplyCode, SiteCommandContext, SiteCommandHandler, SiteCommandHelp, TlsFlags,
+    ActivePassiveMode, FtpsClientAuth, FtpsNegotiation, FtpsRequired, FtpsSessionReuse, Reply, ReplyCode, SiteCommandContext, SiteCommandHandler,
+    SiteCommandHelp, TlsFlags,
 };
 use std::{process::Stdio, time::Duration};
 use tokio::{io::AsyncReadExt, process::Command};
@@ -119,6 +120,118 @@ async fn curl_transfers() {
             args.extend(options);
             assert_eq!(run("curl", &args).await.stdout, CONTENT.as_bytes());
         }
+    }
+}
+
+async fn implicit_server(flags: TlsFlags, reuse: FtpsSessionReuse) -> TestServer {
+    let server = TestServer::start_with(|builder| {
+        builder
+            .passive_ports(0..=0)
+            .active_passive_mode(ActivePassiveMode::ActiveAndPassive)
+            .ftps(CERT, KEY)
+            .ftps_negotiation(FtpsNegotiation::Implicit)
+            .ftps_tls_flags(flags)
+            .ftps_session_reuse(reuse)
+    })
+    .await;
+    std::fs::write(server.root.0.join("payload"), CONTENT).unwrap();
+    server
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires curl with FTP and FTPS support"]
+async fn curl_implicit_tls() {
+    const COMMON: [&str; 6] = ["--disable", "--verbose", "--insecure", "--noproxy", "*", "--user"];
+    for flags in [TlsFlags::V1_2, TlsFlags::V1_3, TlsFlags::default()] {
+        let server = implicit_server(flags | TlsFlags::RESUMPTION_SESS_ID, FtpsSessionReuse::Required).await;
+        let url = format!("ftps://{}/payload", server.addr);
+        for options in [
+            vec![],
+            vec!["--disable-epsv"],
+            vec!["--ftp-port", "-"],
+            vec!["--ftp-ssl-control"],
+            vec!["--ftp-ssl-ccc", "--ftp-ssl-ccc-mode", "active"],
+            vec!["--ftp-ssl-ccc", "--ftp-ssl-ccc-mode", "passive"],
+        ] {
+            let mut args = COMMON.to_vec();
+            args.extend(["anonymous:test", &url]);
+            args.extend(options);
+            let output = run("curl", &args).await;
+            assert_eq!(output.stdout, CONTENT.as_bytes());
+            // Make sure that this did not turn into an explicit session.
+            let trace = String::from_utf8_lossy(&output.stderr);
+            assert!(!trace.contains("AUTH"), "{trace}");
+        }
+
+        let local = common::TempRoot::new();
+        let source = local.0.join("upload");
+        std::fs::write(&source, CONTENT).unwrap();
+        let upload_url = format!("ftps://{}/uploaded", server.addr);
+        let mut args = COMMON.to_vec();
+        args.extend(["anonymous:test", "--upload-file", source.to_str().unwrap(), &upload_url]);
+        run("curl", &args).await;
+        assert_eq!(std::fs::read(server.root.0.join("uploaded")).unwrap(), CONTENT.as_bytes());
+
+        let list_url = format!("ftps://{}/", server.addr);
+        let mut args = COMMON.to_vec();
+        args.extend(["anonymous:test", "--list-only", &list_url]);
+        let listing = run("curl", &args).await.stdout;
+        assert!(String::from_utf8_lossy(&listing).contains("uploaded"));
+    }
+
+    // An explicit client waits for a greeting. It must be disconnected without any reply.
+    let server = TestServer::start_with(|b| b.ftps(CERT, KEY).ftps_negotiation(FtpsNegotiation::Implicit).idle_session_timeout(1)).await;
+    let url = format!("ftp://{}/payload", server.addr);
+    let mut args = COMMON.to_vec();
+    args.extend(["anonymous:test", "--ssl-reqd", &url]);
+    let output = output("curl", &args).await;
+    let trace = String::from_utf8_lossy(&output.stderr);
+    // 56 is curl's receive error. A refused connection or a timeout has another exit code.
+    assert_eq!(output.status.code(), Some(56), "{trace}");
+    assert!(!trace.lines().any(|line| line.starts_with("< ")), "{trace}");
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires Python 3 with ssl support"]
+async fn python_implicit_tls() {
+    // Python reads TLS 1.3 tickets only with the first reply, after which its session can be
+    // resumed. Required reuse therefore works for both versions.
+    for flags in [TlsFlags::V1_2, TlsFlags::V1_3] {
+        let server = implicit_server(flags | TlsFlags::RESUMPTION_SESS_ID, FtpsSessionReuse::Required).await;
+        run(
+            "python3",
+            &["-I", "-c", include_str!("real_clients/implicit.py"), &server.addr.port().to_string()],
+        )
+        .await;
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires lftp and GNU wget with TLS support"]
+async fn lftp_and_wget_implicit_tls() {
+    for flags in [TlsFlags::V1_2, TlsFlags::V1_3] {
+        // See `wget_transfers` for why wget cannot resume TLS 1.3 sessions.
+        let server = implicit_server(flags | TlsFlags::RESUMPTION_SESS_ID, FtpsSessionReuse::Optional).await;
+        let script = format!(
+            "set cmd:fail-exit yes; set net:timeout 5; set net:max-retries 1; set net:reconnect-interval-base 1; set xfer:timeout 8; \
+             set ssl:verify-certificate no; open -u anonymous,test ftps://{}; cat payload; bye",
+            server.addr
+        );
+        assert_eq!(run("lftp", &["--norc", "-c", &script]).await.stdout, CONTENT.as_bytes());
+
+        let url = format!("ftps://{}/payload", server.addr);
+        let args = [
+            "--no-config",
+            "--no-proxy",
+            "--no-check-certificate",
+            "--timeout=10",
+            "--tries=1",
+            "--ftps-implicit",
+            "-O",
+            "-",
+            &url,
+        ];
+        assert_eq!(run("wget", &args).await.stdout, CONTENT.as_bytes());
     }
 }
 
