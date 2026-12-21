@@ -152,7 +152,14 @@ impl GcsClient {
             self.path_str(path, TrailingSlash::AsIs)?
         ))?;
 
-        let response = self.http_get_raw(uri, &[(header::RANGE.as_str(), &format!("bytes={}-", start_pos))]).await?;
+        // GCS answers any byte range on a zero-byte object, including `bytes=0-`, with 416 Range Not
+        // Satisfiable. Reading from the start needs no range at all, so leave the header out to keep
+        // empty files downloadable.
+        let range = format!("bytes={}-", start_pos);
+        let range_header = [(header::RANGE.as_str(), range.as_str())];
+        let headers: &[(&str, &str)] = if start_pos > 0 { &range_header } else { &[] };
+
+        let response = self.http_get_raw(uri, headers).await?;
 
         let reader = response
             .into_body()
