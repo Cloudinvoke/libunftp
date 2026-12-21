@@ -85,6 +85,7 @@ where
                 session.state = SessionState::WaitPass;
                 Ok(Reply::new(ReplyCode::NeedPassword, "Password Required"))
             }
+            (SessionState::Authenticating, _, _) => Ok(Reply::new(ReplyCode::BadCommandSequence, "Still checking the previous password")),
             _ => Ok(Reply::new(ReplyCode::BadCommandSequence, "Please create a new connection to switch user")),
         }
     }

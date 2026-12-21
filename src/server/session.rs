@@ -50,6 +50,10 @@ impl std::fmt::Debug for TraceId {
 pub enum SessionState {
     New,
     WaitPass,
+    // PASS was received and its check is running in the background. This differs from WaitPass so
+    // that nothing can change the login until the outcome is known: with a second PASS or a new
+    // USER in this phase, the session could end up with one user's access under another's name.
+    Authenticating,
     WaitCmd,
 }
 
