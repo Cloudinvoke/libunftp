@@ -135,9 +135,11 @@ where
     // The starting byte for a STOR or RETR command. Set by the _Restart of Interrupted Transfer (REST)_
     // command to support resume functionality.
     pub start_pos: u64,
-    // Tells if the data loop is running. The control channel need to know if the data channel is
-    // busy so that it doesn't time out while the session is still in progress.
-    pub data_busy: bool,
+    // The number of data loops that are running. The control channel need to know if the data channel
+    // is busy so that it doesn't time out while the session is still in progress. This is a count
+    // because a data loop that is replaced before it was used ends while its successor is running
+    // already. With a flag it would report the session as idle during the successor's transfer.
+    pub open_data_channels: usize,
     // The client certificate chain if it was received.
     pub cert_chain: Option<Vec<unftp_core::auth::ClientCert>>,
     // The failed logins cache can monitor successive failed logins and apply a policy to deter brute force attacks.
@@ -175,7 +177,7 @@ where
             data_tls: false,
             collect_metrics: false,
             start_pos: 0,
-            data_busy: false,
+            open_data_channels: 0,
             cert_chain: None,
             failed_logins: None,
             binder: None,

@@ -197,7 +197,8 @@ where
     reply_sink.send(Reply::new(ReplyCode::ServiceReady, config.greeting)).await?;
     reply_sink.flush().await?;
 
-    let jh = tokio::spawn(async move {
+    let session_to_release = shared_session.clone();
+    let control_loop = async move {
         // The control channel event loop
         slog::info!(logger, "Starting control loop");
         loop {
@@ -220,7 +221,7 @@ where
                     },
                     _ = &mut timeout_delay => {
                         let session = shared_session.lock().await;
-                        match session.data_busy {
+                        match session.open_data_channels > 0 {
                             true => incoming = None,
                             false => incoming = Some(Err(ControlChanError::new(ControlChanErrorKind::ControlChannelTimeout)))
                         };
@@ -228,7 +229,7 @@ where
                     _ = shutdown.listen() => {
                         slog::info!(logger, "Closing open control connection because of shutdown signal");
                         incoming = Some(Ok(Event::InternalMsg(ControlChanMsg::ExitControlLoop)))
-                        // TODO: Do we want to wait a bit for a data transfer to complete i.e. session.data_busy is true?
+                        // TODO: Do we want to wait a bit for a data transfer to complete i.e. session.open_data_channels is not 0?
                     }
                 }
                 incoming
@@ -352,6 +353,22 @@ where
                 }
             }
         }
+    };
+
+    let jh = tokio::spawn(async move {
+        control_loop.await;
+        // Let go of a data connection that no transfer command has used, so that its data loop ends. The
+        // data loop keeps the session alive and the session owns the senders that it waits for, so
+        // otherwise all of them would stay until the data loop times out. The control loop has many
+        // exits, so this is done here, once for all of them.
+        //
+        // A running transfer has taken its sender already and is not affected, but it keeps the session
+        // locked. Don't wait for that here, because `Server::service` returns when this task ends.
+        tokio::spawn(async move {
+            let mut session = session_to_release.lock().await;
+            session.data_cmd_tx = None;
+            session.data_abort_tx = None;
+        });
     });
 
     Ok(jh)
