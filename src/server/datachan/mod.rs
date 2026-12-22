@@ -60,13 +60,23 @@ where
         let mut timeout_delay = Box::pin(tokio::time::sleep(std::time::Duration::from_secs(5 * 60)));
         // TODO: Use configured timeout
         tokio::select! {
-            Some(request) = data_cmd_rx.recv() => {
-                if !request.data_tls {
-                    self.tls_policy.ftps_mode = FtpsConfig::Off;
+            request = data_cmd_rx.recv() => match request {
+                Some(request) => {
+                    if !request.data_tls {
+                        self.tls_policy.ftps_mode = FtpsConfig::Off;
+                    }
+                    // Held until the transfer ends, so that later commands wait for it.
+                    let _session = session_arc.lock().await;
+                    self.handle_incoming(DataChanMsg::ExternalCommand(request.command), request.start_pos).await;
                 }
-                // Held until the transfer ends, so that later commands wait for it.
-                let _session = session_arc.lock().await;
-                self.handle_incoming(DataChanMsg::ExternalCommand(request.command), request.start_pos).await;
+                // The sender is gone: the client asked for another data connection instead of using this
+                // one, sent ABOR, or its control connection ended. No command can come anymore, so end now rather
+                // than hold the client's socket and the storage back-end until the timeout.
+                None => {
+                    slog::debug!(self.logger, "Data channel closed before it was used");
+                    // Not later, as the session is locked for as long as a transfer on its successor takes.
+                    drop(self);
+                }
             },
             Some(_) = data_abort_rx.recv() => {
                 self.handle_incoming(DataChanMsg::Abort, 0).await;
@@ -76,7 +86,7 @@ where
             }
         };
         let mut session = session_arc.lock().await;
-        session.data_busy = false;
+        session.open_data_channels -= 1;
     }
 
     #[tracing_attributes::instrument]
@@ -640,7 +650,7 @@ where
 
         // The control channel need to know if the data channel is busy so that it doesn't time out
         // while the session is still in progress.
-        session.data_busy = true;
+        session.open_data_channels += 1;
 
         command_executor
     };
