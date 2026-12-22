@@ -19,7 +19,8 @@ on:
       - '**/Cargo.toml'
       - .github/workflows/audit.yml
   schedule:
-    - cron: '17 6 * * 1'
+    # Friday, which leaves the weekend to fix and release.
+    - cron: '17 6 * * 5'
 
 permissions:
   contents: read
