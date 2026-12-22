@@ -126,10 +126,14 @@ pub async fn available_pooled_ports(ip: IpAddr) -> (RangeInclusive<u16>, [TcpLis
     panic!("Could not find adjacent free passive ports");
 }
 
+/// Reads one reply. The server may send the next one before this one is read, for example 226 right
+/// after 150, and that one is left for the next call. Returns what has arrived if that is not a
+/// complete reply.
 pub async fn read_from_server<'a>(buffer: &'a mut [u8], stream: &TcpStream) -> &'a str {
     loop {
-        stream.readable().await.unwrap();
-        let n = match stream.try_read(buffer) {
+        let available = stream.peek(buffer).await.unwrap();
+        let len = first_reply_len(&buffer[..available]).unwrap_or(available);
+        let n = match stream.try_read(&mut buffer[..len]) {
             Ok(n) => n,
             Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                 continue;
@@ -138,6 +142,19 @@ pub async fn read_from_server<'a>(buffer: &'a mut [u8], stream: &TcpStream) -> &
         };
         return std::str::from_utf8(&buffer[0..n]).unwrap();
     }
+}
+
+/// The length of the first reply in `data`, up to and including the line that starts with its code
+/// and a space.
+fn first_reply_len(data: &[u8]) -> Option<usize> {
+    let mut len = 0;
+    for line in data.split_inclusive(|byte| *byte == b'\n') {
+        len += line.len();
+        if line.ends_with(b"\n") && line.len() > 3 && line[..3].iter().all(u8::is_ascii_digit) && line[3] == b' ' {
+            return Some(len);
+        }
+    }
+    None
 }
 
 pub async fn send_to_server(buffer: &str, stream: &TcpStream) {
