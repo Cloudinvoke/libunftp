@@ -129,13 +129,20 @@ where
             )
         );
         if uses_data_channel && self.ftps_requirement != FtpsRequired::None {
-            let session = self.session.lock().await;
+            let mut session = self.session.lock().await;
             let required = match self.ftps_requirement {
                 FtpsRequired::All => true,
                 FtpsRequired::Accounts => session.username.as_deref() != Some("anonymous"),
                 FtpsRequired::None => false,
             };
             if required && !session.data_tls {
+                // The handlers of these commands use up the `REST` offset, but they don't get to run.
+                if matches!(
+                    &event,
+                    Event::Command(Command::Retr { .. } | Command::Stor { .. } | Command::Appe { .. } | Command::Stou)
+                ) {
+                    session.start_pos = 0;
+                }
                 return Ok(Reply::new(ReplyCode::FtpsRequired, "A TLS connection is required on the data channel"));
             }
         }

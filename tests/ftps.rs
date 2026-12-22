@@ -735,6 +735,54 @@ async fn data_tls_requirement_covers_setup_transfers_and_downgrades() {
     }
 }
 
+/// A transfer command that the data TLS policy rejects uses up the `REST` offset like any other one.
+/// If the offset stayed behind, the next upload would keep the start of the old file.
+#[tokio::test(flavor = "current_thread")]
+async fn transfer_rejected_by_the_data_tls_policy_discards_the_rest_offset() {
+    use libunftp::options::FtpsRequired;
+
+    for requirement in [FtpsRequired::All, FtpsRequired::Accounts] {
+        let root = TempRoot::new("data_tls_policy_rest");
+        let file = root.0.join("file");
+        let path = root.0.clone();
+        let server = ServerBuilder::new(Box::new(move || Filesystem::new(path.clone()).unwrap()))
+            .ftps(CERTS, KEY)
+            .ftps_required(FtpsRequired::None, requirement)
+            .build()
+            .unwrap();
+        let addr = start_ephemeral_server(server).await;
+        tokio::task::spawn_blocking(move || {
+            let mut client = FtpsControlClient::connect_tls_only(&addr.to_string(), client_config());
+            assert!(client.cmd("USER account").starts_with("331"));
+            assert!(client.cmd("PASS test").starts_with("230"));
+            assert!(client.cmd("PBSZ 0").starts_with("200"));
+            for command in ["RETR file", "STOR file", "APPE file", "STOU"] {
+                std::fs::write(&file, "0123456789").unwrap();
+                assert!(client.cmd("PROT C").starts_with("200"));
+                assert!(client.cmd("REST 4").starts_with("350"));
+                assert!(client.cmd(command).starts_with("534"), "{requirement:?} {command}");
+
+                assert!(client.cmd("PROT P").starts_with("200"));
+                let reply = client.stor("file", b"new", client.config.clone());
+                assert!(reply.starts_with("226"), "{requirement:?} {command}: {reply:?}");
+                assert_eq!(std::fs::read(&file).unwrap(), b"new", "{requirement:?} {command}");
+            }
+
+            // `REST` does not apply to listings, so a rejected one leaves the offset for the transfer.
+            std::fs::write(&file, "0123456789").unwrap();
+            assert!(client.cmd("PROT C").starts_with("200"));
+            assert!(client.cmd("REST 4").starts_with("350"));
+            assert!(client.cmd("LIST").starts_with("534"));
+            assert!(client.cmd("PROT P").starts_with("200"));
+            let (reply, content) = client.download("RETR file", client.config.clone());
+            assert!(reply.starts_with("226"), "{requirement:?}: {reply:?}");
+            assert_eq!(content, b"456789", "{requirement:?}");
+        })
+        .await
+        .unwrap();
+    }
+}
+
 /// Starts an FTPS server whose root holds `listed.txt`, to check which `PROT` level a `LIST` uses.
 async fn start_listing_server(requirement: libunftp::options::FtpsRequired) -> (TempRoot, SocketAddr) {
     let root = TempRoot::new("prot_at_transfer");
