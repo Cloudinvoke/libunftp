@@ -42,6 +42,13 @@ for secure in (False, True):
         data = bytearray()
         ftp.retrbinary('RETR renamed', data.extend, rest=6)
         assert data == b'world', data
+        # The command itself must fail. ftplib returns the data connection if it gets 150 first.
+        try:
+            ftp.transfercmd('RETR missing').close()
+        except ftplib.error_perm as error:
+            assert str(error).startswith('550 '), error
+        else:
+            raise AssertionError('RETR got a 150 reply for a missing path')
         ftp.delete('renamed')
         ftp.cwd('..')
         ftp.rmd('directory')

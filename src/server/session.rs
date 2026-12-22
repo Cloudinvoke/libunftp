@@ -226,6 +226,20 @@ where
         self.failed_logins = failed_logins;
         self
     }
+
+    // Ends the data connection without a transfer. The next transfer command then needs a new one, as
+    // it does after a transfer.
+    pub(crate) fn close_data_channel(&mut self) {
+        self.data_cmd_tx = None;
+        // The data loop has these if the client is connected. If it is not, the connection is refused
+        // when it comes.
+        self.data_cmd_rx = None;
+        self.data_abort_rx = None;
+        if let Some(tx) = self.data_abort_tx.take() {
+            // This only fails if the data loop has ended already, as nothing else was sent before.
+            let _ = tx.try_send(());
+        }
+    }
 }
 
 impl<Storage, User> Drop for Session<Storage, User>

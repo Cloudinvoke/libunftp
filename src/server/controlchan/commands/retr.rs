@@ -7,6 +7,7 @@
 
 use crate::{
     auth::UserDetail,
+    metrics,
     server::{
         ReplyCode,
         chancomms::{DataChanCmd, DataChanRequest},
@@ -16,10 +17,12 @@ use crate::{
             error::ControlChanError,
             handler::{CommandContext, CommandHandler},
         },
+        session::SharedSession,
     },
-    storage::{Metadata, StorageBackend},
+    storage::{ErrorKind, Metadata, StorageBackend},
 };
 use async_trait::async_trait;
+use std::sync::Arc;
 
 #[derive(Debug)]
 pub struct Retr;
@@ -33,7 +36,6 @@ where
 {
     #[tracing_attributes::instrument]
     async fn handle(&self, args: CommandContext<Storage, User>) -> Result<Reply, ControlChanError> {
-        let mut session = args.session.lock().await;
         let (cmd, path): (DataChanCmd, String) = match args.parsed_command.clone() {
             Command::Retr { path } => {
                 let path_clone = path.clone();
@@ -43,6 +45,18 @@ where
         };
 
         let logger = args.logger;
+        if is_missing(&args.session, &path).await {
+            slog::warn!(logger, "RETR: file not found: {:?}", path);
+            let mut session = args.session.lock().await;
+            session.close_data_channel();
+            // The data channel registers the outcome of the transfers that it gets to see.
+            if session.start_pos == 0 {
+                metrics::inc_transferred("retr", "client-error");
+            }
+            return Ok(Reply::new(ReplyCode::FileError, "File not found"));
+        }
+
+        let mut session = args.session.lock().await;
         match session.data_cmd_tx.take() {
             Some(tx) => {
                 let request = DataChanRequest {
@@ -63,4 +77,32 @@ where
             }
         }
     }
+}
+
+// Tells if a file is known not to exist, so that RETR can refuse it before the 150 reply.
+//
+// [RFC 959 section 5.4](https://www.rfc-editor.org/rfc/rfc959#section-5.4) lists 550 as a reply to RETR
+// instead of 150, not after it, and some clients take the 150 as proof that the file exists. There are
+// scanners that look for a free file name with RETR, and they never get to STOR if every name seems to
+// be in use.
+//
+// Only a definite answer counts. After any other error the transfer is attempted, because a storage
+// back-end may be able to serve a file that it can't describe.
+async fn is_missing<Storage, User>(session: &SharedSession<Storage, User>, path: &str) -> bool
+where
+    User: UserDetail + 'static,
+    Storage: StorageBackend<User> + 'static,
+    Storage::Metadata: Metadata,
+{
+    // The session must not stay locked during the lookup, which can take long.
+    let (user, storage, path) = {
+        let session = session.lock().await;
+        if session.data_cmd_tx.is_none() {
+            // The reply is 425, whether the file exists or not.
+            return false;
+        }
+        (session.user.clone(), Arc::clone(&session.storage), session.cwd.join(path))
+    };
+    let Some(user) = user.as_ref() else { return false };
+    matches!(storage.metadata(user, &path).await, Err(err) if err.kind() == ErrorKind::PermanentFileNotAvailable)
 }
