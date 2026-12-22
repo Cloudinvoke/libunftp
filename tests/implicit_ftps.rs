@@ -366,8 +366,10 @@ async fn client_certificate_is_available_at_login() {
     let err = tls_connect(stream, client_config(TLS12, false))
         .await
         .expect_err("a client certificate is required");
+    // On Windows the connection can be reset before the client has read the alert.
+    let reset = cfg!(windows) && err.kind() == std::io::ErrorKind::ConnectionReset;
     assert!(
-        err.to_string().contains("CertificateRequired") || err.to_string().contains("HandshakeFailure"),
+        reset || err.to_string().contains("CertificateRequired") || err.to_string().contains("HandshakeFailure"),
         "{err}"
     );
 }
