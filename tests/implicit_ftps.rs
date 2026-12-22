@@ -383,8 +383,13 @@ async fn silent_client_does_not_block_others_in_any_listener_mode() {
     let pooled = within("free ports for the pooled mode", async {
         loop {
             let (ports, reserved) = common::available_pooled_ports([127, 0, 0, 1].into()).await;
-            drop(reserved);
-            let server = ListeningServer::start(|b| b.passive_ports(ports).pooled_listener_mode()).await;
+            // Hold the ports until the control port is bound. macOS can hand out ports in order, and
+            // would then use one of these for it, on every attempt.
+            let server = ListeningServer::start(|b| {
+                drop(reserved);
+                b.passive_ports(ports).pooled_listener_mode()
+            })
+            .await;
             // The tests in this file run in parallel and also get their ports from the OS, so one of
             // them can take a port before the server binds it. The server then stops right away.
             if !server.task.is_finished() {
