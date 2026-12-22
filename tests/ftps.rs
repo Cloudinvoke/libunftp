@@ -1354,7 +1354,8 @@ fn wait_for_close(mut stream: TcpStream) -> Duration {
     let start = Instant::now();
     match stream.read(&mut [0; 64]) {
         Ok(0) => {}
-        Err(err) if err.kind() == std::io::ErrorKind::ConnectionReset => {}
+        // Windows reports an aborted connection when the client wrote after the server had closed it.
+        Err(err) if matches!(err.kind(), std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted) => {}
         other => panic!("the server did not close the connection: {other:?}"),
     }
     start.elapsed()
