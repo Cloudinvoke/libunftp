@@ -46,6 +46,19 @@ async fn eprt_opens_active_data_connection() {
     assert!(read_from_server(&mut reply, &control).await.starts_with("226 "));
 }
 
+/// A short transfer can finish before the test reads the 150 reply, so both replies arrive at once.
+#[tokio::test(flavor = "current_thread")]
+async fn replies_that_arrive_together_are_read_one_by_one() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let client = tokio::net::TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
+    let (server, _) = listener.accept().await.unwrap();
+    send_to_server("150 Sending\r\n211-Status\r\n 150 bytes\r\n211 END\r\n226 Sent\r\n", &server).await;
+    let mut reply = [0_u8; 1024];
+    assert_eq!(read_from_server(&mut reply, &client).await, "150 Sending\r\n");
+    assert_eq!(read_from_server(&mut reply, &client).await, "211-Status\r\n 150 bytes\r\n211 END\r\n");
+    assert_eq!(read_from_server(&mut reply, &client).await, "226 Sent\r\n");
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn eprt_works_over_ipv6() {
     use libunftp::{ServerBuilder, options::ActivePassiveMode};
