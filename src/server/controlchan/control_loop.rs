@@ -221,7 +221,7 @@ where
                     },
                     _ = &mut timeout_delay => {
                         let session = shared_session.lock().await;
-                        match session.open_data_channels > 0 {
+                        match session.has_open_data_channel() {
                             true => incoming = None,
                             false => incoming = Some(Err(ControlChanError::new(ControlChanErrorKind::ControlChannelTimeout)))
                         };
@@ -229,7 +229,7 @@ where
                     _ = shutdown.listen() => {
                         slog::info!(logger, "Closing open control connection because of shutdown signal");
                         incoming = Some(Ok(Event::InternalMsg(ControlChanMsg::ExitControlLoop)))
-                        // TODO: Do we want to wait a bit for a data transfer to complete i.e. session.open_data_channels is not 0?
+                        // TODO: Do we want to wait a bit for a data transfer to complete i.e. session.has_open_data_channel() is true?
                     }
                 }
                 incoming

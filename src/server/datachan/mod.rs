@@ -53,7 +53,7 @@ where
     Storage::Metadata: Metadata,
     User: UserDetail + 'static,
 {
-    async fn execute(mut self, session_arc: SharedSession<Storage, User>) {
+    async fn execute(mut self, session_arc: SharedSession<Storage, User>, open_data_channel: Arc<()>) {
         let mut data_cmd_rx = self.data_cmd_rx.take().unwrap();
         let mut data_abort_rx = self.data_abort_rx.take().unwrap();
         let mut timeout_delay = Box::pin(tokio::time::sleep(std::time::Duration::from_secs(5 * 60)));
@@ -83,8 +83,10 @@ where
                 slog::warn!(self.logger, "Data channel connection timed out");
             }
         };
-        let mut session = session_arc.lock().await;
-        session.open_data_channels -= 1;
+        // Under the lock, so that the control loop, if it waits for the lock to see
+        // whether the session is idle, first gets to send the reply to this transfer.
+        let _session = session_arc.lock().await;
+        drop(open_data_channel);
     }
 
     #[tracing_attributes::instrument]
@@ -558,7 +560,7 @@ where
     // We introduce a block scope here to keep the lock on the session minimal. We basically copy the needed info
     // out and then unlock.
 
-    let command_executor = {
+    let (command_executor, open_data_channel) = {
         let mut session = session_arc.lock().await;
 
         let datachan_ip = match peer_ip {
@@ -640,12 +642,12 @@ where
 
         // The control channel need to know if the data channel is busy so that it doesn't time out
         // while the session is still in progress.
-        session.open_data_channels += 1;
+        let open_data_channel = Arc::clone(&session.open_data_channels);
 
-        command_executor
+        (command_executor, open_data_channel)
     };
 
-    tokio::spawn(command_executor.execute(session_arc));
+    tokio::spawn(command_executor.execute(session_arc, open_data_channel));
 }
 
 #[derive(Debug)]

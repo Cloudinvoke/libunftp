@@ -5,13 +5,23 @@
 
 pub mod common;
 
-use common::TestServer;
-use libunftp::options::ActivePassiveMode;
-use std::time::Duration;
+use async_trait::async_trait;
+use common::{TempRoot, TestServer};
+use libunftp::{ServerBuilder, options::ActivePassiveMode};
+use std::{
+    fmt::Debug,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader},
     net::{TcpListener, TcpStream},
 };
+use unftp_core::{
+    auth::DefaultUser,
+    storage::{Fileinfo, Result, StorageBackend},
+};
+use unftp_sbe_fs::Meta;
 
 const IDLE_TIMEOUT_SECS: u64 = 1;
 
@@ -118,4 +128,64 @@ async fn a_long_transfer_after_a_replaced_data_connection_is_not_idle() {
 
     client.expect_reply("226 ").await;
     assert_eq!(std::fs::read_to_string(server.root.0.join("upload.txt")).unwrap(), "slow upload");
+}
+
+/// Fails in the worst way: every operation panics.
+#[derive(Debug)]
+struct PanickingBackEnd;
+
+#[async_trait]
+impl StorageBackend<DefaultUser> for PanickingBackEnd {
+    type Metadata = Meta;
+
+    async fn metadata<P: AsRef<Path> + Send + Debug>(&self, _: &DefaultUser, _: P) -> Result<Meta> {
+        panic!("back-end failure")
+    }
+
+    async fn list<P: AsRef<Path> + Send + Debug>(&self, _: &DefaultUser, _: P) -> Result<Vec<Fileinfo<PathBuf, Meta>>> {
+        panic!("back-end failure")
+    }
+
+    async fn get<P: AsRef<Path> + Send + Debug>(&self, _: &DefaultUser, _: P, _: u64) -> Result<Box<dyn AsyncRead + Send + Sync + Unpin>> {
+        panic!("back-end failure")
+    }
+
+    async fn put<P: AsRef<Path> + Send + Debug, R: AsyncRead + Send + Sync + Unpin + 'static>(&self, _: &DefaultUser, _: R, _: P, _: u64) -> Result<u64> {
+        panic!("back-end failure")
+    }
+
+    async fn del<P: AsRef<Path> + Send + Debug>(&self, _: &DefaultUser, _: P) -> Result<()> {
+        panic!("back-end failure")
+    }
+
+    async fn mkd<P: AsRef<Path> + Send + Debug>(&self, _: &DefaultUser, _: P) -> Result<()> {
+        panic!("back-end failure")
+    }
+
+    async fn rename<P: AsRef<Path> + Send + Debug>(&self, _: &DefaultUser, _: P, _: P) -> Result<()> {
+        panic!("back-end failure")
+    }
+
+    async fn rmd<P: AsRef<Path> + Send + Debug>(&self, _: &DefaultUser, _: P) -> Result<()> {
+        panic!("back-end failure")
+    }
+
+    async fn cwd<P: AsRef<Path> + Send + Debug>(&self, _: &DefaultUser, _: P) -> Result<()> {
+        panic!("back-end failure")
+    }
+}
+
+// A data loop that panics must not leave the session busy, or the control connection never times out.
+#[tokio::test(flavor = "current_thread")]
+async fn a_session_times_out_after_the_back_end_panicked() {
+    let server = ServerBuilder::new(Box::new(|| PanickingBackEnd))
+        .active_passive_mode(ActivePassiveMode::ActiveAndPassive)
+        .idle_session_timeout(IDLE_TIMEOUT_SECS)
+        .build()
+        .unwrap();
+    let server = TestServer::serve(TempRoot::new(), server).await;
+    let mut client = Client::log_in(&server).await;
+    let _data = client.open_data_connection().await;
+    client.expect("STOR upload.txt", "150 ").await;
+    client.expect_reply("221 ").await;
 }
