@@ -17,7 +17,8 @@ for secure in (False, True):
         ftp.prot_p()
     for passive in (True, False):
         ftp.set_pasv(passive)
-        ftp.mkd('directory')
+        # ftplib reads the new path from the quoted 257 reply.
+        assert ftp.mkd('directory') == '/directory'
         ftp.cwd('directory')
         ftp.storbinary('STOR original', io.BytesIO(b'hello'))
         # Appending must preserve the prefix; REST must return only the suffix.

@@ -2,6 +2,7 @@
 
 ### Unreleased
 
+- Quote the path in the `257` reply to `MKD`, as RFC 959 requires, so clients such as Python's `ftplib` can read the new directory's name from it. `MKD` and `PWD` now also double a double quote inside a name ([#697](https://github.com/Cloudinvoke/libunftp/issues/697)).
 - Add the `MFMT` command, which sets the modification time of a file so backup and sync clients can keep source timestamps after upload. Timestamps may carry fractional seconds, and the reply reports the time the backend actually stored. Storage backends opt in with the new `FEATURE_MFMT` flag and `StorageBackend::set_modified`, which returns that stored time. The default method returns `CommandNotImplemented`, so external backends keep compiling, and the server only advertises and accepts `MFMT` for backends that set the flag. `unftp-sbe-fs` supports it ([#623](https://github.com/Cloudinvoke/libunftp/issues/623)).
 
 ### libunftp 0.27.2

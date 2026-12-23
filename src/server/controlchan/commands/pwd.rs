@@ -27,16 +27,22 @@ where
     #[tracing_attributes::instrument]
     async fn handle(&self, args: CommandContext<Storage, User>) -> Result<Reply, ControlChanError> {
         let session = args.session.lock().await;
-        // TODO: properly escape double quotes in `cwd`
-
-        let result = format!("\"{}\"", session.cwd.as_path().display());
-
-        // On Windows systems, the path will be formatted with Windows style separators ('\')
-        // Most FTP clients expect normal UNIX separators ('/'), and they have trouble handling
-        // Windows style separators, so if we are on a Windows host, we replace the separators here.
-        #[cfg(windows)]
-        let result = result.replace(std::path::MAIN_SEPARATOR, "/");
+        let result = quoted_pathname(&session.cwd.as_path().display().to_string());
 
         Ok(Reply::new(ReplyCode::DirCreated, result))
     }
+}
+
+/// Formats a path for a `257` reply, which `PWD` and `MKD` share.
+///
+/// Clients read the path from between the double quotes, so RFC 959 (Appendix II) has
+/// a double quote inside the name doubled to keep it from ending the path early.
+pub(crate) fn quoted_pathname(path: &str) -> String {
+    // On Windows systems, the path will be formatted with Windows style separators ('\')
+    // Most FTP clients expect normal UNIX separators ('/'), and they have trouble handling
+    // Windows style separators, so if we are on a Windows host, we replace the separators here.
+    #[cfg(windows)]
+    let path = path.replace(std::path::MAIN_SEPARATOR, "/");
+
+    format!("\"{}\"", path.replace('"', "\"\""))
 }
