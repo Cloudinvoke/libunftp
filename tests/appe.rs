@@ -2,13 +2,19 @@
 
 pub mod common;
 
+use std::fmt::Debug;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use async_trait::async_trait;
 use common::{read_from_server, send_to_server, tcp_pasv_connect};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncRead, AsyncWriteExt};
+use unftp_core::auth::DefaultUser;
+use unftp_core::storage::{ErrorKind, Fileinfo, Result, StorageBackend};
+use unftp_sbe_fs::Filesystem;
 
-fn parse_pasv(line: &str) -> Result<SocketAddr, &'static str> {
+fn parse_pasv(line: &str) -> std::result::Result<SocketAddr, &'static str> {
     let body = line.split_once('(').and_then(|(_, rest)| rest.split_once(')')).ok_or("bad format")?.0;
     let nums: Vec<u8> = body.split(',').filter_map(|s| s.trim().parse().ok()).collect();
     if nums.len() != 6 {
@@ -148,4 +154,85 @@ async fn test_appe_to_new_file() {
 
     assert_eq!(content, b"New content");
     assert_eq!(read_from_server(&mut buffer, &stream).await, "226 Successfully sent\r\n");
+}
+
+/// Serves a real directory, but can't tell the size of the files in it.
+#[derive(Debug)]
+struct NoMetadata(Filesystem);
+
+#[async_trait]
+impl StorageBackend<DefaultUser> for NoMetadata {
+    type Metadata = <Filesystem as StorageBackend<DefaultUser>>::Metadata;
+
+    async fn metadata<P: AsRef<Path> + Send + Debug>(&self, _user: &DefaultUser, _path: P) -> Result<Self::Metadata> {
+        Err(ErrorKind::TransientFileNotAvailable.into())
+    }
+
+    async fn list<P: AsRef<Path> + Send + Debug>(&self, user: &DefaultUser, path: P) -> Result<Vec<Fileinfo<PathBuf, Self::Metadata>>> {
+        self.0.list(user, path).await
+    }
+
+    async fn get<P: AsRef<Path> + Send + Debug>(&self, user: &DefaultUser, path: P, start_pos: u64) -> Result<Box<dyn AsyncRead + Send + Sync + Unpin>> {
+        self.0.get(user, path, start_pos).await
+    }
+
+    async fn put<P: AsRef<Path> + Send + Debug, R: AsyncRead + Send + Sync + Unpin + 'static>(
+        &self,
+        user: &DefaultUser,
+        input: R,
+        path: P,
+        start_pos: u64,
+    ) -> Result<u64> {
+        self.0.put(user, input, path, start_pos).await
+    }
+
+    async fn del<P: AsRef<Path> + Send + Debug>(&self, user: &DefaultUser, path: P) -> Result<()> {
+        self.0.del(user, path).await
+    }
+
+    async fn mkd<P: AsRef<Path> + Send + Debug>(&self, user: &DefaultUser, path: P) -> Result<()> {
+        self.0.mkd(user, path).await
+    }
+
+    async fn rename<P: AsRef<Path> + Send + Debug>(&self, user: &DefaultUser, from: P, to: P) -> Result<()> {
+        self.0.rename(user, from, to).await
+    }
+
+    async fn rmd<P: AsRef<Path> + Send + Debug>(&self, user: &DefaultUser, path: P) -> Result<()> {
+        self.0.rmd(user, path).await
+    }
+
+    async fn cwd<P: AsRef<Path> + Send + Debug>(&self, user: &DefaultUser, path: P) -> Result<()> {
+        self.0.cwd(user, path).await
+    }
+}
+
+/// The size decides where the new data goes. Without it, the file must stay as it is.
+#[tokio::test(flavor = "current_thread")]
+async fn appe_leaves_the_file_alone_if_its_size_is_not_known() {
+    let root = common::TempRoot::new();
+    let path = root.0.clone();
+    std::fs::write(path.join("log"), "earlier").unwrap();
+    let server = libunftp::ServerBuilder::new(Box::new({
+        let path = path.clone();
+        move || NoMetadata(Filesystem::new(&path).unwrap())
+    }))
+    .greeting("Welcome test")
+    .build()
+    .unwrap();
+    let server = common::TestServer::serve(root, server).await;
+
+    let stream = server.connect().await;
+    let mut buffer = vec![0_u8; 1024];
+    login(&stream, &mut buffer).await;
+    send_to_server("PASV\r\n", &stream).await;
+    let addr = parse_pasv(read_from_server(&mut buffer, &stream).await).unwrap();
+    let mut data = tcp_pasv_connect(addr).await.unwrap();
+    send_to_server("APPE log\r\n", &stream).await;
+    assert!(read_from_server(&mut buffer, &stream).await.starts_with("150 "));
+    // The server may have closed the connection already.
+    let _ = data.write_all(b"later").await;
+    let _ = data.shutdown().await;
+    assert!(read_from_server(&mut buffer, &stream).await.starts_with("450 "));
+    assert_eq!(std::fs::read_to_string(path.join("log")).unwrap(), "earlier");
 }

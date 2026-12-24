@@ -37,7 +37,7 @@ where
             // The client has not opened the data connection yet, so there is no data loop to abort.
             let transfer_was_waiting = session.cancel_awaited_data_connection().await;
             return passive_common::complete_waiting_transfer(
-                &args.tx_follow_up_reply,
+                &args.tx_follow_up,
                 transfer_was_waiting,
                 Reply::new(ReplyCode::ConnectionClosed, "Transfer aborted"),
                 Reply::new(ReplyCode::ClosingDataConnection, "Closed data channel"),

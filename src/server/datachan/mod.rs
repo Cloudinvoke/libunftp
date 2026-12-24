@@ -27,7 +27,7 @@ use std::{ffi::OsStr, net::IpAddr, path::PathBuf, sync::Arc, time::Instant};
 use tokio::{
     io::AsyncWriteExt,
     net::TcpStream,
-    sync::mpsc::{Receiver, Sender},
+    sync::mpsc::{Receiver, Sender, channel},
 };
 
 #[derive(Debug)]
@@ -60,13 +60,13 @@ where
         let mut timeout_delay = Box::pin(tokio::time::sleep(std::time::Duration::from_secs(5 * 60)));
         // TODO: Use configured timeout
         tokio::select! {
-            Some(request) = data_cmd_rx.recv() => {
-                if !request.data_tls {
-                    self.tls_policy.ftps_mode = FtpsConfig::Off;
+            request = data_cmd_rx.recv() => {
+                // Without a sender no command can come anymore: the client asked for another data
+                // connection, or sent ABOR. Close this one, or a client could pile them up.
+                if let Some(request) = request {
+                    return self.transfer(request, session_arc).await;
                 }
-                // Held until the transfer ends, so that later commands wait for it.
-                let _session = session_arc.lock().await;
-                self.handle_incoming(DataChanMsg::ExternalCommand(request.command), request.start_pos).await;
+                slog::debug!(self.logger, "Closing a data connection that was not used");
             },
             Some(_) = data_abort_rx.recv() => {
                 self.handle_incoming(DataChanMsg::Abort, 0).await;
@@ -77,6 +77,31 @@ where
         };
         let mut session = session_arc.lock().await;
         session.data_busy = false;
+    }
+
+    async fn transfer(mut self, request: DataChanRequest, session_arc: SharedSession<Storage, User>) {
+        if !request.data_tls {
+            self.tls_policy.ftps_mode = FtpsConfig::Off;
+        }
+        self.cwd = request.cwd;
+        // Collect the outcome here and pass it on once the session is unlocked. Waiting for room in the
+        // queue with the session locked could last forever, as the control loop, which has to make that
+        // room, may be running a command that waits for the session. A transfer has exactly one outcome.
+        let (outcome_tx, mut outcome_rx) = channel(1);
+        let control_msg_tx = std::mem::replace(&mut self.control_msg_tx, outcome_tx);
+        let logger = self.logger.clone();
+
+        // Locked until the transfer ends, so that later commands wait for it.
+        let mut session = session_arc.lock().await;
+        self.handle_incoming(DataChanMsg::ExternalCommand(request.command), request.start_pos).await;
+        session.data_busy = false;
+        drop(session);
+
+        while let Some(outcome) = outcome_rx.recv().await {
+            if let Err(err) = control_msg_tx.send(outcome).await {
+                slog::warn!(logger, "Could not notify control channel of the outcome of a transfer: {}", err);
+            }
+        }
     }
 
     #[tracing_attributes::instrument]
@@ -278,14 +303,23 @@ where
             }
         };
 
-        // Get current file size, or 0 if file doesn't exist
+        // Get current file size, or 0 if file doesn't exist. Any other error must end the transfer: the
+        // file may well exist, and storing at 0 would replace it with what was to be added to it.
         let start_pos = match self
             .storage
             .operation_metadata((*self.user).as_ref().unwrap(), &path, unftp_core::auth::StoragePermissions::PUT)
             .await
         {
             Ok(meta) => meta.len(),
-            Err(_) => 0,
+            Err(err) if err.kind() == ErrorKind::PermanentFileNotAvailable => 0,
+            Err(err) => {
+                slog::warn!(self.logger, "APPE: Could not look up the size of {:?}: {:?}", path, err);
+                categorize_and_register_error(&self.logger, &err, "appe");
+                if let Err(err) = tx.send(ControlChanMsg::StorageError(err)).await {
+                    slog::error!(self.logger, "Could not notify control channel of error with APPE: {:?}", err);
+                }
+                return;
+            }
         };
 
         let start_time = Instant::now();
@@ -395,6 +429,7 @@ where
                 }
             }
             Err(err) => {
+                shutdown_writer(output.as_mut(), &self.logger, command.as_str()).await;
                 let duration = start_time.elapsed();
 
                 slog::warn!(
@@ -507,6 +542,7 @@ where
                 }
             }
             Err(err) => {
+                shutdown_writer(output.as_mut(), &self.logger, "MLSD").await;
                 let duration = start_time.elapsed();
                 slog::warn!(
                     self.logger,

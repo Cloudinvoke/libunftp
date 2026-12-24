@@ -4,7 +4,7 @@ use crate::server::ControlChanMsg;
 use crate::server::controlchan::{
     Reply, ReplyCode,
     error::ControlChanError,
-    handler::{CommandContext, CommandHandler},
+    handler::{CommandContext, CommandHandler, follow_up},
 };
 use async_trait::async_trait;
 use std::{path::PathBuf, sync::Arc};
@@ -32,10 +32,7 @@ where
     #[tracing_attributes::instrument]
     async fn handle(&self, args: CommandContext<Storage, User>) -> Result<Reply, ControlChanError> {
         let CommandContext {
-            logger,
-            session,
-            tx_control_chan,
-            ..
+            logger, session, tx_follow_up, ..
         } = args;
         let mut session = session.lock().await;
         let storage = Arc::clone(&session.storage);
@@ -53,14 +50,10 @@ where
         match storage.rename(user, &from, &to).await {
             Ok(_) => {
                 slog::info!(logger, "RNTO: Successfully renamed {:?} to {:?}", from, to);
-                if let Err(err) = tx_control_chan.send(ControlChanMsg::RenameSuccess { old_path, new_path }).await {
-                    slog::warn!(logger, "RNTO: Could not send internal message to notify of RNTO success: {}", err);
-                }
+                follow_up(&tx_follow_up, ControlChanMsg::RenameSuccess { old_path, new_path })?;
             }
             Err(err) => {
-                if let Err(err) = tx_control_chan.send(ControlChanMsg::StorageError(err)).await {
-                    slog::warn!(logger, "RNTO: Could not send internal message to notify of RNTO failure: {}", err);
-                }
+                follow_up(&tx_follow_up, ControlChanMsg::StorageError(err))?;
             }
         }
         Ok(Reply::none())

@@ -7,13 +7,10 @@
 
 use crate::{
     auth::UserDetail,
-    server::{
-        chancomms::PassiveCommand,
-        controlchan::{
-            Reply, ReplyCode,
-            error::ControlChanError,
-            handler::{CommandContext, CommandHandler},
-        },
+    server::controlchan::{
+        Reply, ReplyCode,
+        error::ControlChanError,
+        handler::{CommandContext, CommandHandler},
     },
     storage::{Metadata, StorageBackend},
 };
@@ -50,10 +47,10 @@ where
 {
     #[tracing_attributes::instrument]
     async fn handle(&self, args: CommandContext<Storage, User>) -> Result<Reply, ControlChanError> {
-        passive_common::handle(self, args, PassiveCommand::Epsv).await
+        passive_common::handle(self, args).await
     }
 }
 
-pub fn make_epsv_reply(port: u16) -> Reply {
+fn make_epsv_reply(port: u16) -> Reply {
     Reply::new(ReplyCode::EnteringExtendedPassiveMode, format!("Entering Extended Passive Mode (|||{}|)", port))
 }

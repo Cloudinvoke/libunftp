@@ -4,8 +4,12 @@ use crate::{
     auth::UserDetail,
     server::{
         ControlChanErrorKind, ControlChanMsg,
-        chancomms::{DataChanRequest, PassiveCommand, PortAllocationError, SwitchboardMessage, SwitchboardSender},
-        controlchan::{Reply, ReplyCode, error::ControlChanError, handler::CommandContext},
+        chancomms::{DataChanRequest, SwitchboardMessage, SwitchboardSender},
+        controlchan::{
+            Reply, ReplyCode,
+            error::ControlChanError,
+            handler::{CommandContext, follow_up},
+        },
         datachan,
         session::SharedSession,
     },
@@ -52,7 +56,11 @@ fn try_port_range_with_listener(
     // A dual-stack control connection has an IPv4-mapped local address. Bind an IPv4 socket for it so the
     // passive port is bound to the same address that the PASV reply advertises.
     let ip = local_addr.ip().to_canonical();
-    let rng_length = passive_ports.end() - passive_ports.start() + 1;
+    // The range can hold 65536 ports, which is too many to count with a u16.
+    let rng_length = (u32::from(*passive_ports.end()) + 1).saturating_sub(u32::from(*passive_ports.start()));
+    if rng_length == 0 {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "The passive port range is empty"));
+    }
 
     let mut listener: io::Result<TcpListener> = Err(io::Error::new(io::ErrorKind::InvalidInput, "Bind retries cannot be 0"));
 
@@ -63,7 +71,7 @@ fn try_port_range_with_listener(
             u32::from_ne_bytes(data)
         };
 
-        let port = random_u32 % rng_length as u32 + *passive_ports.start() as u32;
+        let port = random_u32 % rng_length + *passive_ports.start() as u32;
         let s = match ip {
             std::net::IpAddr::V4(_) => TcpSocket::new_v4()?,
             std::net::IpAddr::V6(_) => TcpSocket::new_v6()?,
@@ -111,7 +119,7 @@ where
 // one reply, so in that case the reply to the command itself is queued to follow it. The client may
 // have sent its next command already, and the reply to that one must come after both.
 pub(super) fn complete_waiting_transfer(
-    tx_follow_up_reply: &Sender<Reply>,
+    tx_follow_up: &Sender<ControlChanMsg>,
     transfer_was_waiting: bool,
     transfer_reply: Reply,
     reply: Reply,
@@ -119,8 +127,7 @@ pub(super) fn complete_waiting_transfer(
     if !transfer_was_waiting {
         return Ok(reply);
     }
-    // There is always room, as the control loop empties the queue after each command.
-    tx_follow_up_reply.try_send(reply).map_err(|_| ControlChanErrorKind::InternalServerError)?;
+    follow_up(tx_follow_up, ControlChanMsg::CommandChannelReply(reply))?;
     Ok(transfer_reply)
 }
 
@@ -131,21 +138,21 @@ pub(super) fn not_connected_reply() -> Reply {
 
 // Opens a data port for PASV or EPSV, in place of one that the client asked for earlier and did not use.
 #[tracing_attributes::instrument]
-pub(super) async fn handle<S, U, T>(cmd: &T, args: CommandContext<S, U>, command: PassiveCommand) -> Result<Reply, ControlChanError>
+pub(super) async fn handle<S, U, T>(cmd: &T, args: CommandContext<S, U>) -> Result<Reply, ControlChanError>
 where
     U: UserDetail + 'static,
     S: StorageBackend<U> + 'static,
     S::Metadata: Metadata,
     T: LegacyReplyProducer<S, U>,
 {
-    let tx_follow_up_reply = args.tx_follow_up_reply.clone();
+    let tx_follow_up = args.tx_follow_up.clone();
     // Close the previous port before opening one, as the passive port range may have no other.
     let transfer_was_waiting = args.session.lock().await.cancel_awaited_data_connection().await;
     let reply = match args.tx_prebound_loop.clone() {
-        Some(tx) => handle_delegated_mode(args, tx, command).await,
+        Some(tx) => handle_delegated_mode(cmd, args, tx).await,
         None => handle_legacy_mode(cmd, args).await,
     }?;
-    complete_waiting_transfer(&tx_follow_up_reply, transfer_was_waiting, not_connected_reply(), reply)
+    complete_waiting_transfer(&tx_follow_up, transfer_was_waiting, not_connected_reply(), reply)
 }
 
 // For legacy mode we choose a data port here and start listening on it while letting the control
@@ -176,11 +183,7 @@ where
     let port = listener.local_addr()?.port();
 
     let reply = cmd.build_reply(&args, port).await?;
-    let can_accept_connection = match &reply {
-        Reply::None => true,
-        Reply::CodeAndMsg { code, .. } | Reply::MultiLine { code, .. } => (200..=399).contains(&(*code as u32)),
-    };
-    if can_accept_connection {
+    if can_connect(&reply) {
         setup_inter_loop_comms(args.session.clone(), args.tx_control_chan.clone()).await;
         // The session stays locked until it has the handle of the task, so the task can't end first.
         let mut session = args.session.lock().await;
@@ -250,27 +253,60 @@ where
 // For delegated mode, we prepare the session and let the listener loop know (via channel) that it
 // should choose a data port and check for connections on it.
 #[tracing_attributes::instrument]
-async fn handle_delegated_mode<S, U>(args: CommandContext<S, U>, tx: SwitchboardSender<S, U>, command: PassiveCommand) -> Result<Reply, ControlChanError>
+async fn handle_delegated_mode<S, U, T>(cmd: &T, mut args: CommandContext<S, U>, tx: SwitchboardSender<S, U>) -> Result<Reply, ControlChanError>
 where
     U: UserDetail + 'static,
     S: StorageBackend<U> + 'static,
     S::Metadata: Metadata,
+    T: LegacyReplyProducer<S, U>,
 {
-    let (oneshot_tx, oneshot_rx) = oneshot::channel::<Result<Reply, PortAllocationError>>();
+    let (connection, previous) = {
+        let mut session = args.session.lock().await;
+        (session.control_connection, session.switchboard_active_datachan.take())
+    };
+    let Some(connection) = connection else {
+        slog::error!(args.logger, "Could not allocate port for session without connection details");
+        return Ok(Reply::new(ReplyCode::CantOpenDataConnection, "Could not allocate passive port"));
+    };
+    // The address that the client knows. In proxy protocol mode that is the one of the proxy.
+    args.local_addr = connection.destination;
 
-    tx.send(SwitchboardMessage::AssignDataPortCommand(args.session.clone(), command, oneshot_tx))
-        .await
-        .map_err(|_| ControlChanErrorKind::InternalServerError)?;
+    let (reply_tx, reply_rx) = oneshot::channel();
+    tx.send(SwitchboardMessage::AssignDataPortCommand {
+        session: args.session.clone(),
+        client: connection.source.ip(),
+        previous,
+        reply_tx,
+    })
+    .await
+    .map_err(|_| ControlChanErrorKind::InternalServerError)?;
 
-    match oneshot_rx.await {
-        Ok(Ok(reply)) => {
-            // Not any earlier: until the port is assigned, the previous one still leads to this session,
-            // and a late connection to it would be taken for the new one.
-            setup_inter_loop_comms(args.session, args.tx_control_chan).await;
-            Ok(reply)
-        }
-        Ok(Err(_)) => Ok(Reply::new(ReplyCode::CantOpenDataConnection, "Could not allocate passive port")),
-        Err(_) => Ok(Reply::new(ReplyCode::CantOpenDataConnection, "Internal error: Channel closed")),
+    let data_port = match reply_rx.await {
+        Ok(Ok(data_port)) => data_port,
+        Ok(Err(_)) => return Ok(Reply::new(ReplyCode::CantOpenDataConnection, "Could not allocate passive port")),
+        Err(_) => return Ok(Reply::new(ReplyCode::CantOpenDataConnection, "Internal error: Channel closed")),
+    };
+
+    // Not in the listener loop, as this may have to look up a host name, and that loop serves all clients.
+    let reply = cmd.build_reply(&args, data_port.port()).await?;
+    if !can_connect(&reply) {
+        tx.send(SwitchboardMessage::CloseDataPortCommand(args.session, data_port))
+            .await
+            .map_err(|_| ControlChanErrorKind::InternalServerError)?;
+        return Ok(reply);
+    }
+    args.session.lock().await.switchboard_active_datachan = Some(data_port);
+    // Not any earlier: until the port is assigned, the previous one still leads to this session,
+    // and a late connection to it would be taken for the new one.
+    setup_inter_loop_comms(args.session, args.tx_control_chan).await;
+    Ok(reply)
+}
+
+// Whether the reply gives the client a port to connect to.
+fn can_connect(reply: &Reply) -> bool {
+    match reply {
+        Reply::None => true,
+        Reply::CodeAndMsg { code, .. } | Reply::MultiLine { code, .. } => (200..=399).contains(&(*code as u32)),
     }
 }
 
