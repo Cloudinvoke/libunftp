@@ -131,7 +131,8 @@ impl GcsClient {
 
         if let Some(token) = next_page_token {
             url_str.push_str("&pageToken=");
-            url_str.push_str(&token);
+            // Tokens are base64, and a plus sign would arrive as a space.
+            url_str.extend(utf8_percent_encode(&token, NON_ALPHANUMERIC));
         }
 
         let real_path = self.real_path(path);
