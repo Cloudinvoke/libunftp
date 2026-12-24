@@ -9,7 +9,8 @@ mod common;
 
 use common::TestServer;
 use libunftp::options::{
-    ActivePassiveMode, FtpsClientAuth, FtpsRequired, FtpsSessionReuse, Reply, ReplyCode, SiteCommandContext, SiteCommandHandler, SiteCommandHelp, TlsFlags,
+    ActivePassiveMode, FtpsClientAuth, FtpsNegotiation, FtpsRequired, FtpsSessionReuse, Reply, ReplyCode, SiteCommandContext, SiteCommandHandler,
+    SiteCommandHelp, TlsFlags,
 };
 use std::{process::Stdio, time::Duration};
 use tokio::{io::AsyncReadExt, process::Command};
@@ -119,6 +120,118 @@ async fn curl_transfers() {
             args.extend(options);
             assert_eq!(run("curl", &args).await.stdout, CONTENT.as_bytes());
         }
+    }
+}
+
+async fn implicit_server(flags: TlsFlags, reuse: FtpsSessionReuse) -> TestServer {
+    let server = TestServer::start_with(|builder| {
+        builder
+            .passive_ports(0..=0)
+            .active_passive_mode(ActivePassiveMode::ActiveAndPassive)
+            .ftps(CERT, KEY)
+            .ftps_negotiation(FtpsNegotiation::Implicit)
+            .ftps_tls_flags(flags)
+            .ftps_session_reuse(reuse)
+    })
+    .await;
+    std::fs::write(server.root.0.join("payload"), CONTENT).unwrap();
+    server
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires curl with FTP and FTPS support"]
+async fn curl_implicit_tls() {
+    const COMMON: [&str; 6] = ["--disable", "--verbose", "--insecure", "--noproxy", "*", "--user"];
+    for flags in [TlsFlags::V1_2, TlsFlags::V1_3, TlsFlags::default()] {
+        let server = implicit_server(flags | TlsFlags::RESUMPTION_SESS_ID, FtpsSessionReuse::Required).await;
+        let url = format!("ftps://{}/payload", server.addr);
+        for options in [
+            vec![],
+            vec!["--disable-epsv"],
+            vec!["--ftp-port", "-"],
+            vec!["--ftp-ssl-control"],
+            vec!["--ftp-ssl-ccc", "--ftp-ssl-ccc-mode", "active"],
+            vec!["--ftp-ssl-ccc", "--ftp-ssl-ccc-mode", "passive"],
+        ] {
+            let mut args = COMMON.to_vec();
+            args.extend(["anonymous:test", &url]);
+            args.extend(options);
+            let output = run("curl", &args).await;
+            assert_eq!(output.stdout, CONTENT.as_bytes());
+            // Make sure that this did not turn into an explicit session.
+            let trace = String::from_utf8_lossy(&output.stderr);
+            assert!(!trace.contains("AUTH"), "{trace}");
+        }
+
+        let local = common::TempRoot::new();
+        let source = local.0.join("upload");
+        std::fs::write(&source, CONTENT).unwrap();
+        let upload_url = format!("ftps://{}/uploaded", server.addr);
+        let mut args = COMMON.to_vec();
+        args.extend(["anonymous:test", "--upload-file", source.to_str().unwrap(), &upload_url]);
+        run("curl", &args).await;
+        assert_eq!(std::fs::read(server.root.0.join("uploaded")).unwrap(), CONTENT.as_bytes());
+
+        let list_url = format!("ftps://{}/", server.addr);
+        let mut args = COMMON.to_vec();
+        args.extend(["anonymous:test", "--list-only", &list_url]);
+        let listing = run("curl", &args).await.stdout;
+        assert!(String::from_utf8_lossy(&listing).contains("uploaded"));
+    }
+
+    // An explicit client waits for a greeting. It must be disconnected without any reply.
+    let server = TestServer::start_with(|b| b.ftps(CERT, KEY).ftps_negotiation(FtpsNegotiation::Implicit).idle_session_timeout(1)).await;
+    let url = format!("ftp://{}/payload", server.addr);
+    let mut args = COMMON.to_vec();
+    args.extend(["anonymous:test", "--ssl-reqd", &url]);
+    let output = output("curl", &args).await;
+    let trace = String::from_utf8_lossy(&output.stderr);
+    // 56 is curl's receive error. A refused connection or a timeout has another exit code.
+    assert_eq!(output.status.code(), Some(56), "{trace}");
+    assert!(!trace.lines().any(|line| line.starts_with("< ")), "{trace}");
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires Python 3 with ssl support"]
+async fn python_implicit_tls() {
+    // Python reads TLS 1.3 tickets only with the first reply, after which its session can be
+    // resumed. Required reuse therefore works for both versions.
+    for flags in [TlsFlags::V1_2, TlsFlags::V1_3] {
+        let server = implicit_server(flags | TlsFlags::RESUMPTION_SESS_ID, FtpsSessionReuse::Required).await;
+        run(
+            "python3",
+            &["-I", "-c", include_str!("real_clients/implicit.py"), &server.addr.port().to_string()],
+        )
+        .await;
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires lftp and GNU wget with TLS support"]
+async fn lftp_and_wget_implicit_tls() {
+    for flags in [TlsFlags::V1_2, TlsFlags::V1_3] {
+        // See `wget_transfers` for why wget cannot resume TLS 1.3 sessions.
+        let server = implicit_server(flags | TlsFlags::RESUMPTION_SESS_ID, FtpsSessionReuse::Optional).await;
+        let script = format!(
+            "set cmd:fail-exit yes; set net:timeout 5; set net:max-retries 1; set net:reconnect-interval-base 1; set xfer:timeout 8; \
+             set ssl:verify-certificate no; open -u anonymous,test ftps://{}; cat payload; bye",
+            server.addr
+        );
+        assert_eq!(run("lftp", &["--norc", "-c", &script]).await.stdout, CONTENT.as_bytes());
+
+        let url = format!("ftps://{}/payload", server.addr);
+        let args = [
+            "--no-config",
+            "--no-proxy",
+            "--no-check-certificate",
+            "--timeout=10",
+            "--tries=1",
+            "--ftps-implicit",
+            "-O",
+            "-",
+            &url,
+        ];
+        assert_eq!(run("wget", &args).await.stdout, CONTENT.as_bytes());
     }
 }
 
@@ -625,4 +738,64 @@ async fn plain_clients_and_wget_restart() {
     )
     .await;
     assert_eq!(std::fs::read(destination).unwrap(), CONTENT.as_bytes());
+}
+
+// A real client must keep its control connection synchronized after denied transfers.
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires Python 3"]
+async fn python_storage_permissions() {
+    let server = common::permissions::server().await;
+    run(
+        "python3",
+        &[
+            "-c",
+            r#"
+import ftplib, io, sys
+host, port = sys.argv[1], int(sys.argv[2])
+def connect(user):
+    f = ftplib.FTP()
+    f.connect(host, port, timeout=10)
+    f.login(user, 'test')
+    return f
+def denied(f, action):
+    try: action()
+    except ftplib.error_perm as e: assert str(e).startswith('550'), str(e)
+    else: raise AssertionError('operation unexpectedly allowed')
+    assert f.voidcmd('NOOP').startswith('200')
+f = connect('read')
+b = io.BytesIO(); assert f.retrbinary('RETR payload', b.write).startswith('226')
+assert b.getvalue() == b'original'
+assert 'payload' in f.nlst()
+assert f.size('payload') == 8
+denied(f, lambda: f.retrbinary('RETR /outside', lambda b: None))
+for cmd in ['STOR payload', 'APPE payload']:
+    denied(f, lambda cmd=cmd: f.storbinary(cmd, io.BytesIO(b'bad')))
+denied(f, lambda: f.storbinary('STOR payload', io.BytesIO(b'bad'), rest=2))
+f.quit()
+f = connect('write')
+denied(f, lambda: f.size('payload'))
+assert f.storbinary('APPE payload', io.BytesIO(b'+append')).startswith('226')
+assert f.storbinary('STOR resume', io.BytesIO(b'abcdef')).startswith('226')
+assert f.storbinary('STOR resume', io.BytesIO(b'XYZ'), rest=3).startswith('226')
+f.rename('resume', 'renamed')
+denied(f, lambda: f.retrbinary('RETR payload', lambda b: None))
+f.quit()
+f = connect('list')
+assert 'payload' in f.nlst()
+assert list(f.mlsd())
+assert f.sendcmd('STAT /').startswith('200')
+denied(f, lambda: f.size('payload'))
+f.quit()
+f = connect('none')
+for cmd in ['LIST', 'NLST', 'MLSD']:
+    denied(f, lambda cmd=cmd: f.retrlines(cmd, lambda line: None))
+f.quit()
+"#,
+            &server.addr.ip().to_string(),
+            &server.addr.port().to_string(),
+        ],
+    )
+    .await;
+    assert_eq!(std::fs::read(server.root.0.join("home/payload")).unwrap(), b"original+append");
+    assert_eq!(std::fs::read(server.root.0.join("home/renamed")).unwrap(), b"abcXYZ");
 }

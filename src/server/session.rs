@@ -7,6 +7,7 @@ use crate::options::FtpsSessionReuse;
 use crate::server::chancomms::DataChanRequest;
 use crate::server::failed_logins::FailedLoginsCache;
 use crate::server::ftpserver::options::SharedBinder;
+use crate::server::storage_permissions::RestrictingVfs;
 use crate::server::switchboard::SocketAddrPair;
 use crate::server::switchboard::SwitchboardKey;
 use std::{
@@ -50,17 +51,22 @@ impl std::fmt::Debug for TraceId {
 pub enum SessionState {
     New,
     WaitPass,
+    // PASS was received and its check is running in the background. This differs from WaitPass so
+    // that nothing can change the login until the outcome is known: with a second PASS or a new
+    // USER in this phase, the session could end up with one user's access under another's name.
+    Authenticating,
     WaitCmd,
 }
 
-// Tracks the TLS lifecycle on the control channel across `AUTH TLS` and `CCC`.
+// Tracks the TLS lifecycle on the control channel across `AUTH TLS` (or implicit FTPS) and `CCC`.
 #[derive(PartialEq, Eq, Debug, Clone, Copy)]
 pub enum ControlChannelTls {
     // Control channel has never been upgraded to TLS.
     Plain,
-    // Control channel is currently protected with TLS (`AUTH TLS` completed).
+    // Control channel is currently protected with TLS (`AUTH TLS` or the implicit FTPS handshake
+    // completed).
     Active,
-    // Control channel was upgraded via `AUTH TLS` and later downgraded to plaintext via `CCC`
+    // Control channel was protected with TLS and later downgraded to plaintext via `CCC`
     // (RFC 4217 section 5).
     Cleared,
 }
@@ -99,7 +105,7 @@ where
     // The username used to log in. None if not logged in.
     pub username: Option<String>,
     // The storage back-end instance.
-    pub storage: Arc<Storage>,
+    pub storage: Arc<RestrictingVfs<Storage>>,
     // The control loop uses this to send commands to the data loop
     pub data_cmd_tx: Option<Sender<DataChanRequest>>,
     // The data loop uses this receive messages from the control loop
@@ -132,7 +138,8 @@ where
     pub ftps_session_reuse: FtpsSessionReuse,
     // TLS lifecycle state of the command channel. Changed by AUTH and CCC commands.
     pub cmd_tls: ControlChannelTls,
-    // True if the data channel is in secure mode at the moment. Changed by the PROT command.
+    // True if the data channel is in secure mode at the moment. Changed by the PROT command. Starts
+    // as true on an implicit FTPS connection.
     pub data_tls: bool,
     // True if metrics for prometheus are updated.
     pub collect_metrics: bool,
@@ -161,7 +168,7 @@ where
             trace_id: TraceId::new(),
             user: Arc::new(None),
             username: None,
-            storage,
+            storage: Arc::new(RestrictingVfs::new(storage)),
             data_cmd_tx: None,
             data_cmd_rx: None,
             data_abort_tx: None,

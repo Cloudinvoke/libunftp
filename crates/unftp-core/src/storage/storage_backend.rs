@@ -195,9 +195,79 @@ pub trait StorageBackend<User: UserDetail>: Send + Sync + Debug {
     /// The concrete type of the _metadata_ used by this storage backend.
     type Metadata: Metadata + Sync + Send;
 
-    /// Restricts this backend instance using the authenticated user's details.
+    /// Confines this session's backend to the authenticated user's storage authority.
     ///
-    /// Once restricted, it may never be unrestricted.
+    /// This is the transition from a newly constructed backend to one that is safe
+    /// to use on behalf of a particular user. libunftp calls it after obtaining
+    /// authenticated [`UserDetail`] and before accepting the login, through either
+    /// password or certificate-only authentication. Applications using libunftp do
+    /// not need to call it themselves. It is not called before every operation.
+    ///
+    /// Use this hook to narrow authority that is easiest to establish once:
+    ///
+    /// - Replace a filesystem root directory handle with a handle to the user's
+    ///   [`home`](UserDetail::home). The bundled
+    ///   [`Filesystem`](https://docs.rs/unftp-sbe-fs/latest/unftp_sbe_fs/struct.Filesystem.html)
+    ///   backend does this, rejecting homes outside its configured root; see its
+    ///   [implementation](https://github.com/Cloudinvoke/libunftp/blob/master/crates/unftp-sbe-fs/src/lib.rs).
+    /// - Restrict a cloud backend to a tenant's bucket or object prefix, checking
+    ///   that the requested namespace is within its configured authority.
+    /// - Reduce rights on session-owned file descriptors, for example with
+    ///   FreeBSD Capsicum. This is a possible backend extension, not a guarantee
+    ///   supplied by this trait or the default implementation.
+    ///
+    /// # Security and lifecycle
+    ///
+    /// Once restricted, the instance must never be unrestricted. Repeated calls
+    /// may retain or further narrow its authority, but must not restore access
+    /// removed by an earlier call. Construct a fresh instance for a different
+    /// user's session instead of resetting a confined instance. Do not assume a
+    /// failed login makes partially applied restrictions safe to undo.
+    ///
+    /// Restrict session-owned resources, not shared handles or process-wide
+    /// credentials used by other sessions. libunftp runs concurrent sessions in
+    /// one process. The mutable receiver permits initialization before sharing
+    /// the backend, but does not make resources behind an `Arc` session-local.
+    ///
+    /// libunftp's permission wrapper forwards this hook and captures
+    /// [`UserDetail::storage_permissions`] on success. Backends may use those same
+    /// stable permissions for additional confinement. The default is a no-op:
+    /// it neither applies a home directory nor creates an OS sandbox. Per-operation
+    /// path validation and any backend-specific authorization remain necessary.
+    /// A backend decorator must forward `enter` to its delegate or it can silently
+    /// bypass the delegate's confinement.
+    ///
+    /// This synchronous hook runs in the async login path. Keep it short; avoid
+    /// slow network requests or other lengthy blocking work. Prepare expensive
+    /// resources beforehand rather than blocking the runtime during login.
+    ///
+    /// # Errors
+    ///
+    /// Return an error if the requested confinement cannot be established, rather
+    /// than continuing with broader access. libunftp rejects the login on error.
+    /// Do not rely on rollback: a failed call may have already narrowed resources.
+    ///
+    /// # Example
+    ///
+    /// Code using a backend directly (outside libunftp) can follow the same
+    /// construct, confine, then share sequence. Propagating the error ensures the
+    /// caller never receives an unconfined backend when confinement fails:
+    ///
+    /// ```
+    /// use std::{io, sync::Arc};
+    /// use unftp_core::{auth::UserDetail, storage::StorageBackend};
+    ///
+    /// fn storage_for_user<S, U>(make_storage: impl FnOnce() -> S, user: &U)
+    ///     -> io::Result<Arc<S>>
+    /// where
+    ///     U: UserDetail,
+    ///     S: StorageBackend<U>,
+    /// {
+    ///     let mut storage = make_storage();
+    ///     storage.enter(user)?;
+    ///     Ok(Arc::new(storage))
+    /// }
+    /// ```
     fn enter(&mut self, _user_detail: &User) -> io::Result<()> {
         Ok(())
     }

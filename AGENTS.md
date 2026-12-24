@@ -290,13 +290,15 @@ The GitHub workflow currently uses Rust 1.92.0 and treats warnings as errors dur
 
 ### GCS integration tests
 
-`unftp-sbe-gcs` integration tests are not part of the normal CI test command. They launch `fsouza/fake-gcs-server` through Docker and use fixed local ports.
+`unftp-sbe-gcs` integration tests are not part of the normal CI test command. They need a local Docker daemon: each test starts its own `fsouza/fake-gcs-server` container on a free loopback port and removes it afterwards, so tests and concurrent runs do not share state.
 
 Run them separately when changing the GCS backend, after reading:
 
 ```text
 crates/unftp-sbe-gcs/tests/README.md
 ```
+
+`make pr-prep` skips these tests by name because it must work without Docker. Add new GCS integration tests to its `--skip` list.
 
 Do not assume Docker is available. Do not commit credentials or generated test data.
 
@@ -401,7 +403,7 @@ Do not make releases, publish crates or create tags unless explicitly requested.
 - Do not expose internal session state through a public API without considering long-term compatibility.
 - Do not silently add blocking filesystem, process, or network operations to async request paths.
 - Tests that bind sockets may require execution outside a restricted sandbox; a permission failure is not necessarily a product failure.
-- GCS tests have Docker and fixed-port requirements and should be handled separately from the ordinary workspace suite.
+- GCS tests require Docker and should be handled separately from the ordinary workspace suite.
 - Format only intended files when unrelated worktree changes exist.
 - Report which checks ran, which were skipped, and why.
 - Do not update versions, changelogs, lockfiles, generated fixtures, release tags, or published crates unless the task explicitly requires it.

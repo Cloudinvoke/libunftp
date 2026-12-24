@@ -1,5 +1,6 @@
 use super::authenticator::Principal;
 use async_trait::async_trait;
+use bitflags::bitflags;
 use std::{
     fmt::{self, Debug, Display, Formatter},
     path::Path,
@@ -21,6 +22,20 @@ pub trait UserDetail: Send + Sync + Display + Debug {
     /// Tells if this subject's account is enabled. This default implementation simply returns true.
     fn account_enabled(&self) -> bool {
         true
+    }
+
+    /// Permissions enforced by libunftp for built-in FTP storage operations.
+    ///
+    /// For example, a read-only account can return
+    /// `StoragePermissions::all() - StoragePermissions::WRITE_OPS`.
+    /// Directory navigation remains available independently of these flags.
+    /// These permissions restrict operations, not paths or individual files.
+    ///
+    /// Full access preserves existing applications. Return a stable value for the
+    /// authenticated session: backend restrictions established by `enter` cannot
+    /// be relaxed. Custom SITE handlers must enforce their own authorization.
+    fn storage_permissions(&self) -> StoragePermissions {
+        StoragePermissions::all()
     }
 
     /// Returns the user's home directory, if any.  If the user has a home directory, then their
@@ -185,5 +200,35 @@ impl UserDetailProvider for DefaultUserDetailProvider {
     async fn provide_user_detail(&self, _principal: &Principal) -> Result<DefaultUser, UserDetailError> {
         // DefaultUser doesn't hold any information, so we can just return it for any principal
         Ok(DefaultUser)
+    }
+}
+
+bitflags! {
+    /// The FTP operations that can be enabled/disabled for the storage back-end.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub struct StoragePermissions: u32 {
+        /// If set allows FTP make directory
+        const MK_DIR = 0b00000001;
+        /// If set allows FTP remove directory
+        const RM_DIR = 0b00000010;
+        /// Allows RETR downloads, including resumed downloads.
+        const GET    = 0b00000100;
+        /// Allows uploads, overwrites, resumed uploads and appends; this is not create-only access.
+        const PUT    = 0b00001000;
+        /// If set allows FTP DELE i.e. clients can remove files.
+        const DEL    = 0b00010000;
+        /// If set allows FTP RENAME i.e. clients can rename directories and files
+        const RENAME = 0b00100000;
+        /// If set allows the extended SITE MD5 command to calculate checksums
+        const MD5    = 0b01000000;
+        /// Allows directory listings via LIST, NLST, MLSD and STAT with a path.
+        const LIST   = 0b10000000;
+
+        /// Allows client metadata queries (SIZE, MDTM and MLST), not the FTP STAT command. Listings may
+        /// still disclose metadata with LIST; internal operation lookups do not require STAT.
+        const STAT = 0b100000000;
+
+        /// Convenience aggregation of all the write operation bits.
+        const WRITE_OPS = Self::MK_DIR.bits() | Self::RM_DIR.bits() | Self::PUT.bits() | Self::DEL.bits() | Self::RENAME.bits();
     }
 }

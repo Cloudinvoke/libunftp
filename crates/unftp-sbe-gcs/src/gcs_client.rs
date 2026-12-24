@@ -152,7 +152,14 @@ impl GcsClient {
             self.path_str(path, TrailingSlash::AsIs)?
         ))?;
 
-        let response = self.http_get_raw(uri, &[(header::RANGE.as_str(), &format!("bytes={}-", start_pos))]).await?;
+        // GCS answers any byte range on a zero-byte object, including `bytes=0-`, with 416 Range Not
+        // Satisfiable. Reading from the start needs no range at all, so leave the header out to keep
+        // empty files downloadable.
+        let range = format!("bytes={}-", start_pos);
+        let range_header = [(header::RANGE.as_str(), range.as_str())];
+        let headers: &[(&str, &str)] = if start_pos > 0 { &range_header } else { &[] };
+
+        let response = self.http_get_raw(uri, headers).await?;
 
         let reader = response
             .into_body()
@@ -523,15 +530,19 @@ struct Token {
 }
 
 impl Token {
-    /// active yields true when the token is present and has not expired. In all other cases, it
-    /// returns false.
+    /// active yields true when the token will not expire within the safety margin. In all other
+    /// cases, it returns false. That includes a token without a known expiry: reusing it could keep
+    /// failing requests with no way to recover, while fetching a new one each time is only slower.
     fn active(&self) -> bool {
         self.expires_at
             .map(|expires_at| {
                 let now = time::OffsetDateTime::now_utc();
+                // A token must still be valid when GCS checks it, which is some time after we take it
+                // from the cache. Stop using it a little before it expires to allow for that delay
+                // and for small clock differences.
                 const SAFETY_MARGIN: time::Duration = time::Duration::seconds(5);
 
-                expires_at > (now - SAFETY_MARGIN)
+                expires_at > (now + SAFETY_MARGIN)
             })
             .unwrap_or(false)
     }
@@ -659,7 +670,18 @@ mod tests {
             .await;
         assert_eq!(cache.get().await, None);
 
-        let in_future = Some(time::OffsetDateTime::now_utc() + time::Duration::seconds(10));
+        // Just expired, and about to expire: both are inside the safety margin.
+        for seconds in [-2, 2] {
+            cache
+                .set(Token {
+                    value: "the_value".to_string(),
+                    expires_at: Some(time::OffsetDateTime::now_utc() + time::Duration::seconds(seconds)),
+                })
+                .await;
+            assert_eq!(cache.get().await, None, "token that expires in {seconds} seconds");
+        }
+
+        let in_future = Some(time::OffsetDateTime::now_utc() + time::Duration::minutes(1));
         cache
             .set(Token {
                 value: "the_value".to_string(),

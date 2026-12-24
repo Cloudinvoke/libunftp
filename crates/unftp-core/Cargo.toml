@@ -16,6 +16,8 @@ repository = "https://github.com/Cloudinvoke/libunftp/tree/master/crates/unftp-c
 readme = "README.md"
 
 [dependencies]
+# Shared with libunftp so permission flags use the established bitflags API.
+bitflags.workspace = true
 async-trait.workspace = true
 derive_more.workspace = true
 time = { workspace = true, features = ["formatting", "macros"] }

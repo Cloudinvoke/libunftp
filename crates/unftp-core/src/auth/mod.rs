@@ -64,4 +64,4 @@ mod authenticator;
 pub use authenticator::{AuthenticationError, Authenticator, ChannelEncryptionState, ClientCert, Credentials, Principal};
 
 mod user;
-pub use user::{DefaultUser, DefaultUserDetailProvider, UserDetail, UserDetailError, UserDetailProvider};
+pub use user::{DefaultUser, DefaultUserDetailProvider, StoragePermissions, UserDetail, UserDetailError, UserDetailProvider};

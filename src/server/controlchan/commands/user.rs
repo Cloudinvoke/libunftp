@@ -85,6 +85,7 @@ where
                 session.state = SessionState::WaitPass;
                 Ok(Reply::new(ReplyCode::NeedPassword, "Password Required"))
             }
+            (SessionState::Authenticating, _, _) => Ok(Reply::new(ReplyCode::BadCommandSequence, "Still checking the previous password")),
             _ => Ok(Reply::new(ReplyCode::BadCommandSequence, "Please create a new connection to switch user")),
         }
     }
@@ -107,7 +108,7 @@ mod tests {
     use tokio::io::AsyncRead;
     use tokio::sync::Mutex;
     use tokio::sync::mpsc;
-    use unftp_core::auth::{AuthenticationError, Authenticator, ClientCert, Credentials, DefaultUser, DefaultUserDetailProvider, Principal, UserDetail};
+    use unftp_core::auth::{AuthenticationError, Authenticator, ClientCert, Credentials, DefaultUserDetailProvider, Principal, UserDetail};
     use unftp_core::storage::{Fileinfo, Metadata, Result, StorageBackend};
 
     #[derive(Debug)]
@@ -172,27 +173,27 @@ mod tests {
 
     #[async_trait]
     #[allow(unused)]
-    impl StorageBackend<DefaultUser> for Vfs {
+    impl<U: UserDetail> StorageBackend<U> for Vfs {
         type Metadata = Meta;
 
-        async fn metadata<P: AsRef<Path> + Send + Debug>(&self, user: &DefaultUser, path: P) -> Result<Self::Metadata> {
+        async fn metadata<P: AsRef<Path> + Send + Debug>(&self, user: &U, path: P) -> Result<Self::Metadata> {
             todo!()
         }
 
-        async fn list<P: AsRef<Path> + Send + Debug>(&self, user: &DefaultUser, path: P) -> Result<Vec<Fileinfo<PathBuf, Self::Metadata>>>
+        async fn list<P: AsRef<Path> + Send + Debug>(&self, user: &U, path: P) -> Result<Vec<Fileinfo<PathBuf, Self::Metadata>>>
         where
-            <Self as StorageBackend<DefaultUser>>::Metadata: Metadata,
+            <Self as StorageBackend<U>>::Metadata: Metadata,
         {
             todo!()
         }
 
-        async fn get<P: AsRef<Path> + Send + Debug>(&self, user: &DefaultUser, path: P, start_pos: u64) -> Result<Box<dyn AsyncRead + Send + Sync + Unpin>> {
+        async fn get<P: AsRef<Path> + Send + Debug>(&self, user: &U, path: P, start_pos: u64) -> Result<Box<dyn AsyncRead + Send + Sync + Unpin>> {
             todo!()
         }
 
         async fn put<P: AsRef<Path> + Send + Debug, R: AsyncRead + Send + Sync + Unpin + 'static>(
             &self,
-            user: &DefaultUser,
+            user: &U,
             input: R,
             path: P,
             start_pos: u64,
@@ -200,23 +201,23 @@ mod tests {
             todo!()
         }
 
-        async fn del<P: AsRef<Path> + Send + Debug>(&self, user: &DefaultUser, path: P) -> Result<()> {
+        async fn del<P: AsRef<Path> + Send + Debug>(&self, user: &U, path: P) -> Result<()> {
             todo!()
         }
 
-        async fn mkd<P: AsRef<Path> + Send + Debug>(&self, user: &DefaultUser, path: P) -> Result<()> {
+        async fn mkd<P: AsRef<Path> + Send + Debug>(&self, user: &U, path: P) -> Result<()> {
             todo!()
         }
 
-        async fn rename<P: AsRef<Path> + Send + Debug>(&self, user: &DefaultUser, from: P, to: P) -> Result<()> {
+        async fn rename<P: AsRef<Path> + Send + Debug>(&self, user: &U, from: P, to: P) -> Result<()> {
             todo!()
         }
 
-        async fn rmd<P: AsRef<Path> + Send + Debug>(&self, user: &DefaultUser, path: P) -> Result<()> {
+        async fn rmd<P: AsRef<Path> + Send + Debug>(&self, user: &U, path: P) -> Result<()> {
             todo!()
         }
 
-        async fn cwd<P: AsRef<Path> + Send + Debug>(&self, user: &DefaultUser, path: P) -> Result<()> {
+        async fn cwd<P: AsRef<Path> + Send + Debug>(&self, user: &U, path: P) -> Result<()> {
             todo!()
         }
     }
@@ -331,5 +332,57 @@ mod tests {
             expected_state: SessionState::WaitCmd,
         })
         .await
+    }
+    #[derive(Debug)]
+    struct Restricted;
+    impl std::fmt::Display for Restricted {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "restricted")
+        }
+    }
+    impl UserDetail for Restricted {
+        fn storage_permissions(&self) -> unftp_core::auth::StoragePermissions {
+            unftp_core::auth::StoragePermissions::LIST
+        }
+    }
+    #[derive(Debug)]
+    struct RestrictedProvider;
+    #[async_trait]
+    impl unftp_core::auth::UserDetailProvider for RestrictedProvider {
+        type User = Restricted;
+        async fn provide_user_detail(&self, _: &Principal) -> std::result::Result<Restricted, unftp_core::auth::UserDetailError> {
+            Ok(Restricted)
+        }
+    }
+
+    #[tokio::test]
+    async fn certificate_login_captures_permissions_without_pass() {
+        let mut session = Session::new(Arc::new(Vfs {}), "127.0.0.1:8080".parse().unwrap());
+        session.cert_chain = Some(vec![ClientCert(vec![0])]);
+        let session = Arc::new(Mutex::new(session));
+        let ctx = super::CommandContext::test(
+            session.clone(),
+            Arc::new(Auth {
+                short_auth: true,
+                auth_ok: true,
+            }),
+            Arc::new(RestrictedProvider),
+        );
+        let reply = super::User {
+            username: Bytes::from("test-user"),
+        }
+        .handle(ctx)
+        .await
+        .unwrap();
+        assert!(matches!(
+            reply,
+            Reply::CodeAndMsg {
+                code: ReplyCode::UserLoggedInViaCert,
+                ..
+            }
+        ));
+        let session = session.lock().await;
+        assert!(session.storage.require(unftp_core::auth::StoragePermissions::LIST).is_ok());
+        assert!(session.storage.require(unftp_core::auth::StoragePermissions::PUT).is_err());
     }
 }

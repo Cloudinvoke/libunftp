@@ -181,6 +181,22 @@ impl From<bool> for FtpsClientAuth {
     }
 }
 
+/// The option to [`ServerBuilder::ftps_negotiation`](crate::ServerBuilder::ftps_negotiation). Tells
+/// when TLS starts on a control connection.
+#[derive(Debug, PartialEq, Eq, Clone, Copy, Default)]
+pub enum FtpsNegotiation {
+    /// The connection starts in plaintext and the client asks for TLS with `AUTH TLS`
+    /// ([RFC 4217](https://www.rfc-editor.org/rfc/rfc4217)). This is the default.
+    #[default]
+    Explicit,
+    /// The client starts the TLS handshake as soon as it is connected, before the greeting. This
+    /// is what clients do for `ftps://` URLs, by convention on port 990.
+    ///
+    /// RFC 4217 does not include this mode, so prefer [`Explicit`](Self::Explicit) unless you have
+    /// clients that only support, or only work well with, implicit TLS.
+    Implicit,
+}
+
 /// The option to [`ServerBuilder::ftps_session_reuse`](crate::ServerBuilder::ftps_session_reuse).
 ///
 /// Controls whether FTPS data connections must resume the TLS session established on the active

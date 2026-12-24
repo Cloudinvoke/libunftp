@@ -17,6 +17,7 @@ use super::{
     session::SharedSession,
     tls::FtpsConfig,
 };
+use crate::server::storage_permissions::RestrictingVfs;
 use crate::{
     auth::UserDetail,
     metrics,
@@ -39,7 +40,7 @@ where
     pub user: Arc<Option<User>>,
     pub socket: TcpStream,
     pub control_msg_tx: Sender<ControlChanMsg>,
-    pub storage: Arc<Storage>,
+    pub storage: Arc<RestrictingVfs<Storage>>,
     pub cwd: PathBuf,
     pub tls_policy: DataTlsPolicy,
     pub logger: slog::Logger,
@@ -63,8 +64,9 @@ where
                 if !request.data_tls {
                     self.tls_policy.ftps_mode = FtpsConfig::Off;
                 }
-                let session = session_arc.lock().await;
-                self.handle_incoming(DataChanMsg::ExternalCommand(request.command), session.start_pos).await;
+                // Held until the transfer ends, so that later commands wait for it.
+                let _session = session_arc.lock().await;
+                self.handle_incoming(DataChanMsg::ExternalCommand(request.command), request.start_pos).await;
             },
             Some(_) = data_abort_rx.recv() => {
                 self.handle_incoming(DataChanMsg::Abort, 0).await;
@@ -277,7 +279,11 @@ where
         };
 
         // Get current file size, or 0 if file doesn't exist
-        let start_pos = match self.storage.metadata((*self.user).as_ref().unwrap(), &path).await {
+        let start_pos = match self
+            .storage
+            .operation_metadata((*self.user).as_ref().unwrap(), &path, unftp_core::auth::StoragePermissions::PUT)
+            .await
+        {
             Ok(meta) => meta.len(),
             Err(_) => 0,
         };
@@ -442,7 +448,11 @@ where
                     // is unavailable (dangling or outside the root) is left out, as MLST answers 550
                     // for it, without failing the rest of the listing.
                     let metadata = if file_info.metadata.is_symlink() {
-                        match self.storage.metadata((*self.user).as_ref().unwrap(), path.join(name)).await {
+                        match self
+                            .storage
+                            .operation_metadata((*self.user).as_ref().unwrap(), path.join(name), unftp_core::auth::StoragePermissions::LIST)
+                            .await
+                        {
                             Ok(target) => target,
                             Err(err) => {
                                 slog::debug!(self.logger, "MLSD: leaving out symlink {:?} with an unavailable target: {}", filename, err);

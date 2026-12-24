@@ -86,6 +86,7 @@ pub use pbsz::Pbsz;
 pub use port::Port;
 pub use prot::{Prot, ProtParam};
 pub use pwd::Pwd;
+pub(crate) use pwd::quoted_pathname;
 pub use quit::Quit;
 pub use rest::Rest;
 pub use retr::Retr;
