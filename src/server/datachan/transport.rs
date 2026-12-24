@@ -139,9 +139,11 @@ impl<W: AsyncWrite + Unpin> AsyncWrite for MeasuringWriter<W> {
 impl<R: AsyncRead + Unpin> AsyncRead for MeasuringReader<R> {
     fn poll_read(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<std::io::Result<()>> {
         let this = self.get_mut();
+        // The buffer may hold bytes of earlier reads already.
+        let filled_before = buf.filled().len();
         let result = Pin::new(&mut this.reader).poll_read(cx, buf);
         if let Poll::Ready(Ok(())) = &result {
-            let bytes_read = buf.filled().len();
+            let bytes_read = buf.filled().len() - filled_before;
             metrics::inc_received_bytes(bytes_read, this.command);
         }
         result
@@ -299,5 +301,21 @@ pub(super) async fn shutdown_writer(output: &mut (dyn AsyncWrite + Send + Unpin 
             }
             _ => slog::warn!(logger, "Could not shutdown output stream after {}: {:?}", command, err),
         }
+    }
+}
+
+#[cfg(all(test, feature = "prometheus"))]
+mod measuring_tests {
+    use super::MeasuringReader;
+    use crate::metrics::received_bytes;
+    use tokio::io::AsyncReadExt;
+
+    #[tokio::test]
+    async fn received_bytes_are_counted_once_when_a_buffer_is_filled_in_parts() {
+        let data = b"abc".chain(&b"defgh"[..]);
+        let mut reader = MeasuringReader::new(data, "measuring-test");
+        let mut buf = [0; 8];
+        reader.read_exact(&mut buf).await.unwrap();
+        assert_eq!(received_bytes("measuring-test"), 8);
     }
 }
