@@ -141,11 +141,20 @@ impl<User: UserDetail> StorageBackend<User> for CloudStorage {
         let mut next_token: Option<String>;
 
         next_token = resp.next_token();
+        let mut dir_exists = resp.dir_exists();
         let mut dirlist = resp.list()?;
         while let Some(token) = next_token {
             resp = self.gcs.list(&path_buf, Some(token)).await?;
             next_token = resp.next_token();
+            dir_exists |= resp.dir_exists();
             dirlist.extend(resp.list()?);
+        }
+
+        // GCS has no directories, so it answers a listing of a missing one like that of an empty one:
+        // without an error. They differ in that an empty directory still has its own object. The root
+        // needs no object, because it always exists.
+        if !dir_exists && !GcsClient::path_is_root(&path_buf) {
+            return Err(Error::from(ErrorKind::PermanentDirectoryNotAvailable));
         }
         Ok(dirlist)
     }
