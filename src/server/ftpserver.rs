@@ -15,7 +15,7 @@ use super::{
 use crate::auth::anonymous::AnonymousAuthenticator;
 use crate::notification::{DataListener, PresenceListener, nop::NopListener};
 use crate::options::ActivePassiveMode;
-use crate::options::{FailedLoginsPolicy, FtpsClientAuth, FtpsSessionReuse, TlsFlags};
+use crate::options::{FailedLoginsPolicy, FtpsClientAuth, FtpsNegotiation, FtpsSessionReuse, TlsFlags};
 use crate::server::shutdown::Notifier;
 use crate::server::switchboard::Switchboard;
 use crate::server::tls;
@@ -76,6 +76,7 @@ where
     ftps_required_control_chan: FtpsRequired,
     ftps_required_data_chan: FtpsRequired,
     ftps_session_reuse: FtpsSessionReuse,
+    ftps_negotiation: FtpsNegotiation,
     idle_session_timeout: std::time::Duration,
     listener_mode: ListenerMode,
     logger: slog::Logger,
@@ -114,6 +115,7 @@ where
     ftps_required_control_chan: FtpsRequired,
     ftps_required_data_chan: FtpsRequired,
     ftps_session_reuse: FtpsSessionReuse,
+    ftps_negotiation: FtpsNegotiation,
     ftps_tls_flags: TlsFlags,
     ftps_client_auth: FtpsClientAuth,
     ftps_trust_store: PathBuf,
@@ -172,6 +174,7 @@ where
             ftps_required_control_chan: options::DEFAULT_FTPS_REQUIRE,
             ftps_required_data_chan: options::DEFAULT_FTPS_REQUIRE,
             ftps_session_reuse: FtpsSessionReuse::default(),
+            ftps_negotiation: FtpsNegotiation::default(),
             ftps_tls_flags: TlsFlags::default(),
             ftps_client_auth: FtpsClientAuth::default(),
             ftps_trust_store: options::DEFAULT_FTPS_TRUST_STORE.into(),
@@ -247,6 +250,7 @@ where
             ftps_required_control_chan: self.ftps_required_control_chan,
             ftps_required_data_chan: self.ftps_required_data_chan,
             ftps_session_reuse: self.ftps_session_reuse,
+            ftps_negotiation: self.ftps_negotiation,
             ftps_tls_flags: self.ftps_tls_flags,
             ftps_client_auth: self.ftps_client_auth,
             ftps_trust_store: self.ftps_trust_store,
@@ -311,6 +315,7 @@ where
             ftps_required_control_chan: options::DEFAULT_FTPS_REQUIRE,
             ftps_required_data_chan: options::DEFAULT_FTPS_REQUIRE,
             ftps_session_reuse: FtpsSessionReuse::default(),
+            ftps_negotiation: FtpsNegotiation::default(),
             ftps_tls_flags: TlsFlags::default(),
             ftps_client_auth: FtpsClientAuth::default(),
             ftps_trust_store: options::DEFAULT_FTPS_TRUST_STORE.into(),
@@ -386,6 +391,13 @@ where
                 "FTPS session reuse is set to `Required`, so at least one TLS session resumption mechanism must be enabled (TlsFlags::RESUMPTION_SESS_ID or TlsFlags::RESUMPTION_TICKETS, or a session_storage/ticketer on a manual rustls::ServerConfig), or disable reuse enforcement with ftps_session_reuse(false)",
             ));
         }
+        // Without a certificate no handshake can succeed, so report it here and not on every
+        // connection.
+        if self.ftps_negotiation == FtpsNegotiation::Implicit && !matches!(ftps_mode, FtpsConfig::On { .. }) {
+            return Err(ServerError::configuration(
+                "FTPS negotiation is set to `Implicit`, so a certificate and private key must be configured with ftps()",
+            ));
+        }
         let binder = self.binder.map(|b| Arc::new(tokio::sync::Mutex::new(b)));
         let failed_logins = self.failed_logins_policy.as_ref().map(|policy| FailedLoginsCache::new(policy.clone()));
         Ok(Server {
@@ -403,6 +415,7 @@ where
             ftps_required_control_chan: self.ftps_required_control_chan,
             ftps_required_data_chan: self.ftps_required_data_chan,
             ftps_session_reuse: self.ftps_session_reuse,
+            ftps_negotiation: self.ftps_negotiation,
             idle_session_timeout: self.idle_session_timeout,
             listener_mode: self.listener_mode,
             logger: self.logger,
@@ -422,6 +435,9 @@ where
 
     /// Enables FTPS by configuring the path to the certificates file and the private key file. Both
     /// should be in PEM format.
+    ///
+    /// Clients ask for TLS with `AUTH TLS` (explicit FTPS), unless
+    /// [`ftps_negotiation`](Self::ftps_negotiation) says otherwise.
     ///
     /// # Example
     ///
@@ -488,6 +504,45 @@ where
         C: Into<FtpsClientAuth>,
     {
         self.ftps_client_auth = auth.into();
+        self
+    }
+
+    /// Configures when TLS starts on a control connection: after the client sends `AUTH TLS`
+    /// ([`FtpsNegotiation::Explicit`], the default) or as soon as it is connected
+    /// ([`FtpsNegotiation::Implicit`]).
+    ///
+    /// Implicit FTPS exists for clients that only support, or only work well with, this older mode,
+    /// such as some embedded devices. It needs a certificate, so [`build`](Self::build) returns an
+    /// error when [`ftps`](Self::ftps) was not called too. It applies to every control connection
+    /// of the server. To offer both modes, run two servers, by convention explicit on port 21 and
+    /// implicit on port 990.
+    ///
+    /// With implicit FTPS:
+    ///
+    /// - The greeting is sent after the TLS handshake. A client that does not complete the
+    ///   handshake is disconnected after 60 seconds, or after the
+    ///   [`idle_session_timeout`](Self::idle_session_timeout) if that is shorter. It never gets a
+    ///   plaintext reply.
+    /// - Data connections are protected from the start, as if the client had sent `PROT P`.
+    /// - A client can still ask for clear data connections (`PROT C`) or a clear control connection
+    ///   (`CCC`). Use [`ftps_required`](Self::ftps_required) to refuse that.
+    /// - In PROXY protocol mode, the PROXY header comes before the TLS handshake.
+    /// - With a `connection_helper`, the helper program runs the TLS handshake, so set this option
+    ///   on the server that the helper builds.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// use libunftp::ServerBuilder;
+    /// use libunftp::options::FtpsNegotiation;
+    /// use unftp_sbe_fs::Filesystem;
+    ///
+    /// let server = ServerBuilder::new(Box::new(|| Filesystem::new("/tmp").unwrap()))
+    ///     .ftps("/srv/unftp/server.certs", "/srv/unftp/server.key")
+    ///     .ftps_negotiation(FtpsNegotiation::Implicit);
+    /// ```
+    pub fn ftps_negotiation(mut self, negotiation: FtpsNegotiation) -> Self {
+        self.ftps_negotiation = negotiation;
         self
     }
 
@@ -1369,6 +1424,7 @@ where
             ftps_required_control_chan: server.ftps_required_control_chan,
             ftps_required_data_chan: server.ftps_required_data_chan,
             ftps_session_reuse: server.ftps_session_reuse,
+            ftps_negotiation: server.ftps_negotiation,
             site_md5: server.site_md5,
             site_handlers: server.site_handlers.clone(),
             data_listener: server.data_listener.clone(),
@@ -1401,6 +1457,7 @@ where
             .field("ftps_required_control_chan", &self.ftps_required_control_chan)
             .field("ftps_required_data_chan", &self.ftps_required_data_chan)
             .field("ftps_session_reuse", &self.ftps_session_reuse)
+            .field("ftps_negotiation", &self.ftps_negotiation)
             .field("ftps_tls_flags", &self.ftps_tls_flags)
             .field("ftps_trust_store", &self.ftps_trust_store)
             .field("idle_session_timeout", &self.idle_session_timeout)
@@ -1431,6 +1488,7 @@ where
             .field("ftps_required_control_chan", &self.ftps_required_control_chan)
             .field("ftps_required_data_chan", &self.ftps_required_data_chan)
             .field("ftps_session_reuse", &self.ftps_session_reuse)
+            .field("ftps_negotiation", &self.ftps_negotiation)
             .field("idle_session_timeout", &self.idle_session_timeout)
             .field("listener_mode", &self.listener_mode)
             .field("failed_logins_policy", &self.failed_logins_policy)
@@ -1585,6 +1643,28 @@ mod tests {
             .build();
         assert!(result.is_err());
         assert!(result.unwrap_err().to_string().contains("user_detail_provider"));
+    }
+
+    #[test]
+    fn implicit_ftps_requires_a_certificate_at_build() {
+        let certs = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/resources/ftps/server.pem");
+        let key = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/resources/ftps/server.key");
+
+        let err = builder().ftps_negotiation(FtpsNegotiation::Implicit).build().unwrap_err();
+        assert!(err.to_string().contains("Implicit"), "{err}");
+
+        // The option must survive the change of user type, otherwise the server would silently
+        // greet in plaintext.
+        let err = builder()
+            .ftps_negotiation(FtpsNegotiation::Implicit)
+            .user_detail_provider(Arc::new(DefaultUserDetailProvider))
+            .build()
+            .unwrap_err();
+        assert!(err.to_string().contains("Implicit"), "{err}");
+
+        // The order of the two builder calls does not matter.
+        assert!(builder().ftps_negotiation(FtpsNegotiation::Implicit).ftps(certs, key).build().is_ok());
+        assert!(builder().ftps_negotiation(FtpsNegotiation::Explicit).build().is_ok());
     }
 
     #[test]

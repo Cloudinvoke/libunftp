@@ -1,5 +1,5 @@
-//! Control-channel transport abstraction handling plaintext, explicit FTPS (`AUTH TLS`), and
-//! Clear Command Channel (`CCC`) transitions on a single TCP connection.
+//! Control-channel transport abstraction handling plaintext, explicit FTPS (`AUTH TLS`), implicit
+//! FTPS, and Clear Command Channel (`CCC`) transitions on a single TCP connection.
 //!
 //! Unlike FTP data connections—which open a fresh TCP socket per transfer—the control channel
 //! lives on one persistent TCP connection that can change protection layers mid-session:
@@ -7,6 +7,8 @@
 //! ```text
 //! Plain  --(AUTH TLS / 234)-->  Tls  --(CCC / 200)-->  Downgrading  -->  Plain
 //! ```
+//!
+//! An implicit FTPS connection makes the first transition right away, without a command or reply.
 //!
 //! Each wrapper in this module exists to preserve exact wire boundaries across those transitions:
 //!
@@ -562,9 +564,9 @@ impl AsyncWrite for ControlStream {
     }
 }
 
-/// Runs the server side of the TLS handshake on the control connection after the `234` reply to
-/// `AUTH TLS`. Returns the secured control stream and the client's certificate chain, if it sent
-/// one.
+/// Runs the server side of the TLS handshake on the control connection, after the `234` reply to
+/// `AUTH TLS` or, with implicit FTPS, right after the client connected. Returns the secured control
+/// stream and the client's certificate chain, if it sent one.
 ///
 /// Any bytes the client sent after the `AUTH TLS` line that [`FtpCodec`] has already read (such as
 /// a pipelined `ClientHello`) are prepended back onto [`PlainStream`] so the TLS acceptor sees

@@ -47,7 +47,7 @@ where
 {
     #[tracing_attributes::instrument]
     async fn handle(&self, args: CommandContext<Storage, User>) -> Result<Reply, ControlChanError> {
-        let session = args.session.lock().await;
+        let mut session = args.session.lock().await;
         let logger = args.logger;
         match &session.state {
             SessionState::WaitPass => {
@@ -79,6 +79,9 @@ where
                 };
                 let failed_logins = session.failed_logins.clone();
                 let source_ip = session.client_addr().ip();
+                // One check at a time. The control loop leaves this state when it handles the
+                // outcome: AuthSuccess or AuthFailed.
+                session.state = SessionState::Authenticating;
                 tokio::spawn(async move {
                     let msg = match auth_pipeline.authenticate_and_get_user(&username, &creds).await {
                         Ok(user) => {
@@ -176,6 +179,7 @@ where
                 Ok(Reply::none())
             }
             SessionState::New => Ok(Reply::new(ReplyCode::BadCommandSequence, "Please supply a username first")),
+            SessionState::Authenticating => Ok(Reply::new(ReplyCode::BadCommandSequence, "Still checking the previous password")),
             _ => Ok(Reply::new(ReplyCode::NotLoggedIn, "Please open a new connection to re-authenticate")),
         }
     }
