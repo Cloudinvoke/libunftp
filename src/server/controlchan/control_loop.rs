@@ -482,7 +482,7 @@ where
                 session.cmd_tls = ControlChannelTls::Cleared;
                 Ok(Reply::none())
             }
-            MkDirSuccess { path } => Ok(Reply::new(ReplyCode::DirCreated, format!("{} created", commands::quoted_pathname(&path)))),
+            MkDirSuccess { path } => Ok(Reply::new(ReplyCode::DirCreated, commands::quoted_pathname(&path))),
             MkdirFail => Ok(Reply::new(ReplyCode::FileError, "Failed to create directory")),
             RenameSuccess { .. } => Ok(Reply::new(ReplyCode::FileActionOkay, "Renamed")),
             AuthSuccess { .. } => {

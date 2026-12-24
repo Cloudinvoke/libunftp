@@ -5,6 +5,7 @@ whether the client connects to the server or accepts the server's connection.
 """
 import ftplib
 import io
+import os
 import ssl
 import sys
 
@@ -20,6 +21,15 @@ for secure in (False, True):
         # ftplib reads the new path from the quoted 257 reply.
         assert ftp.mkd('directory') == '/directory'
         ftp.cwd('directory')
+        if os.name == 'posix':
+            # Check client decoding too: doubled quotes must round-trip as one quote.
+            name = 'say "hi"'
+            expected = '/directory/' + name
+            assert ftp.mkd(name) == expected
+            ftp.cwd(name)
+            assert ftp.pwd() == expected
+            ftp.cwd('..')
+            ftp.rmd(name)
         ftp.storbinary('STOR original', io.BytesIO(b'hello'))
         # Appending must preserve the prefix; REST must return only the suffix.
         ftp.storbinary('APPE original', io.BytesIO(b' world'))

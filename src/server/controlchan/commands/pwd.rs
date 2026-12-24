@@ -35,7 +35,7 @@ where
 
 /// Formats a path for a `257` reply, which `PWD` and `MKD` share.
 ///
-/// Clients read the path from between the double quotes, so RFC 959 (Appendix II) has
+/// Clients read the path from between the double quotes, so [RFC 959, Appendix II](https://www.rfc-editor.org/rfc/rfc959#appendix-II) has
 /// a double quote inside the name doubled to keep it from ending the path early.
 pub(crate) fn quoted_pathname(path: &str) -> String {
     // On Windows systems, the path will be formatted with Windows style separators ('\')
