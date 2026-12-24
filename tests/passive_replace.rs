@@ -133,13 +133,18 @@ async fn assert_closed(port: u16) {
 
 /// Makes the server connect to the client with PORT or EPRT.
 async fn active(client: &mut Client, command: &str) -> TcpStream {
+    active_with(client, command, "").await
+}
+
+/// The same, with `next` sent right behind the command.
+async fn active_with(client: &mut Client, command: &str, next: &str) -> TcpStream {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let argument = match command {
         "PORT" => format!("127,0,0,1,{},{}", port / 256, port % 256),
         _ => format!("|1|127.0.0.1|{port}|"),
     };
-    client.send(&format!("{command} {argument}")).await;
+    client.send(&format!("{command} {argument}{next}")).await;
     in_time(listener.accept()).await.unwrap().0
 }
 
@@ -252,6 +257,40 @@ async fn a_waiting_transfer_fails_when_its_data_connection_is_replaced() {
         client.expect_reply("425 ").await;
         client.expect_reply("200 ").await;
         client.list_over(data).await;
+    }
+}
+
+// A command that gives up a waiting transfer has two replies: the one that completes the transfer and
+// its own. A client may send the next command without waiting for them, and must not get the reply to
+// that one in between, as it could only tell them apart by their order. It takes a few rounds,
+// because a server that gets this wrong still picks the right order now and then.
+#[tokio::test(flavor = "current_thread")]
+async fn both_replies_precede_the_reply_to_the_next_command() {
+    async fn wait_for_connection(client: &mut Client) {
+        client.passive("EPSV").await;
+        client.expect("NLST", "150 ").await;
+    }
+
+    let (_server, mut legacy) = start().await;
+    let (_root, mut pooled) = start_pooled().await;
+    for _ in 0..10 {
+        for client in [&mut legacy, &mut pooled] {
+            for (command, transfer_reply, reply) in [("ABOR", "426 ", "226 "), ("PASV", "425 ", "227 "), ("EPSV", "425 ", "229 ")] {
+                wait_for_connection(client).await;
+                client.send(&format!("{command}\r\nNOOP")).await;
+                client.expect_reply(transfer_reply).await;
+                client.expect_reply(reply).await;
+                client.expect_reply("200 Successful").await;
+            }
+        }
+        // The pooled server does not allow active mode.
+        for command in ["PORT", "EPRT"] {
+            wait_for_connection(&mut legacy).await;
+            let _data = active_with(&mut legacy, command, "\r\nNOOP").await;
+            legacy.expect_reply("425 ").await;
+            legacy.expect_reply(&format!("200 {command}")).await;
+            legacy.expect_reply("200 Successful").await;
+        }
     }
 }
 

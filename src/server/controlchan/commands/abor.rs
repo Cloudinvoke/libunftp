@@ -36,12 +36,12 @@ where
         if session.data_cmd_rx.is_some() {
             // The client has not opened the data connection yet, so there is no data loop to abort.
             let transfer_was_waiting = session.cancel_awaited_data_connection().await;
-            return Ok(passive_common::complete_waiting_transfer(
-                args.tx_control_chan,
+            return passive_common::complete_waiting_transfer(
+                &args.tx_follow_up_reply,
                 transfer_was_waiting,
                 Reply::new(ReplyCode::ConnectionClosed, "Transfer aborted"),
                 Reply::new(ReplyCode::ClosingDataConnection, "Closed data channel"),
-            ));
+            );
         }
         // The data loop ends, so a later transfer command must fail with 425 rather than wait for it.
         session.data_cmd_tx = None;

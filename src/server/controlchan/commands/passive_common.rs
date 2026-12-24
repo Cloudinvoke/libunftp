@@ -108,16 +108,20 @@ where
 // waiting for that connection, `transfer_reply` completes it first: after its 150 reply it still needs
 // a completion reply, and replies are sent in the order of the commands
 // ([RFC 959 section 5.4](https://www.rfc-editor.org/rfc/rfc959#section-5.4)). A handler returns only
-// one reply, so in that case the reply to the command itself follows as a message to the control loop.
-pub(super) fn complete_waiting_transfer(tx: Sender<ControlChanMsg>, transfer_was_waiting: bool, transfer_reply: Reply, reply: Reply) -> Reply {
+// one reply, so in that case the reply to the command itself is queued to follow it. The client may
+// have sent its next command already, and the reply to that one must come after both.
+pub(super) fn complete_waiting_transfer(
+    tx_follow_up_reply: &Sender<Reply>,
+    transfer_was_waiting: bool,
+    transfer_reply: Reply,
+    reply: Reply,
+) -> Result<Reply, ControlChanError> {
     if !transfer_was_waiting {
-        return reply;
+        return Ok(reply);
     }
-    tokio::spawn(async move {
-        // This only fails if the control connection is gone, and the reply with it.
-        let _ = tx.send(ControlChanMsg::CommandChannelReply(reply)).await;
-    });
-    transfer_reply
+    // There is always room, as the control loop empties the queue after each command.
+    tx_follow_up_reply.try_send(reply).map_err(|_| ControlChanErrorKind::InternalServerError)?;
+    Ok(transfer_reply)
 }
 
 // The completion reply for a transfer command whose data connection was never opened.
@@ -134,14 +138,14 @@ where
     S::Metadata: Metadata,
     T: LegacyReplyProducer<S, U>,
 {
-    let tx_control_chan = args.tx_control_chan.clone();
+    let tx_follow_up_reply = args.tx_follow_up_reply.clone();
     // Close the previous port before opening one, as the passive port range may have no other.
     let transfer_was_waiting = args.session.lock().await.cancel_awaited_data_connection().await;
     let reply = match args.tx_prebound_loop.clone() {
         Some(tx) => handle_delegated_mode(args, tx, command).await,
         None => handle_legacy_mode(cmd, args).await,
     }?;
-    Ok(complete_waiting_transfer(tx_control_chan, transfer_was_waiting, not_connected_reply(), reply))
+    complete_waiting_transfer(&tx_follow_up_reply, transfer_was_waiting, not_connected_reply(), reply)
 }
 
 // For legacy mode we choose a data port here and start listening on it while letting the control

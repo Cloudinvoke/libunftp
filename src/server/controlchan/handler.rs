@@ -51,6 +51,11 @@ where
     pub passive_ports: RangeInclusive<u16>,
     pub passive_host: PassiveHost,
     pub tx_control_chan: Sender<ControlChanMsg>,
+    /// Takes a second reply for a command that has two. The control loop sends it right after the reply
+    /// that the handler returns, and before it reads the next command. `tx_control_chan` can't promise
+    /// that, because the control loop may read the next command before it reads that channel. There is
+    /// room for one reply, and it must be queued before the handler returns.
+    pub tx_follow_up_reply: Sender<Reply>,
     pub local_addr: std::net::SocketAddr,
     pub storage_features: u32,
     pub tx_prebound_loop: Option<SwitchboardSender<Storage, User>>,

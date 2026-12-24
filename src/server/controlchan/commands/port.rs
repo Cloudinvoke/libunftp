@@ -52,7 +52,8 @@ where
     async fn handle(&self, args: CommandContext<Storage, User>) -> Result<Reply, ControlChanError> {
         let CommandContext {
             logger,
-            tx_control_chan: tx,
+            tx_control_chan,
+            tx_follow_up_reply,
             session,
             ..
         } = args;
@@ -89,6 +90,6 @@ where
         };
 
         let reply = Reply::new(ReplyCode::CommandOkay, "PORT command successful");
-        Ok(super::active_common::use_data_connection(logger, session, tx, stream, reply).await)
+        super::active_common::use_data_connection(logger, session, tx_control_chan, tx_follow_up_reply, stream, reply).await
     }
 }

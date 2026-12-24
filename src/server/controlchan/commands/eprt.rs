@@ -76,6 +76,7 @@ where
         let CommandContext {
             logger,
             tx_control_chan,
+            tx_follow_up_reply,
             session,
             ..
         } = args;
@@ -99,7 +100,7 @@ where
             }
         };
         let reply = Reply::new(ReplyCode::CommandOkay, "EPRT command successful");
-        Ok(super::active_common::use_data_connection(logger, session, tx_control_chan, stream, reply).await)
+        super::active_common::use_data_connection(logger, session, tx_control_chan, tx_follow_up_reply, stream, reply).await
     }
 }
 
