@@ -1377,17 +1377,30 @@ async fn auth_tls_handshake_is_limited_by_the_idle_timeout() {
         let silent = connect_and_ask_for_tls(addr);
         // Data must not extend the limit, or a client could send one byte at a time.
         let mut slow = connect_and_ask_for_tls(addr);
+        let started = Instant::now();
+        slow.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
         let mut hello = Vec::new();
         ClientConnection::new(client_config(), ServerName::try_from("localhost").unwrap())
             .unwrap()
             .write_tls(&mut hello)
             .unwrap();
-        for byte in &hello[..12] {
-            // This fails once the server has closed the connection.
+        // Keep sending an incomplete ClientHello until closure. A per-read idle timer would
+        // keep this connection alive, so require closure within three times the one-second
+        // handshake deadline, allowing scheduling slack without accepting a reset deadline.
+        let deadline = Duration::from_secs(3);
+        let mut bytes = hello.iter();
+        loop {
+            assert!(started.elapsed() < deadline, "incoming bytes extended the TLS handshake deadline");
+            let byte = bytes.next().expect("the ClientHello must remain incomplete during the test");
             let _ = slow.write_all(&[*byte]);
-            std::thread::sleep(Duration::from_millis(100));
+            match slow.read(&mut [0; 64]) {
+                Ok(0) => break,
+                Err(err) if matches!(err.kind(), std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted) => break,
+                Err(err) if matches!(err.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
+                other => panic!("unexpected response to an incomplete ClientHello: {other:?}"),
+            }
         }
-        wait_for_close(slow);
+        assert!(started.elapsed() < deadline, "TLS handshake closure exceeded the deadline");
         wait_for_close(silent);
 
         // A client that does complete the handshake is not affected.

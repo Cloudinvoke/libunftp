@@ -654,6 +654,11 @@ where
 
     /// Set the idle session timeout in seconds. The default is 600 seconds.
     ///
+    /// The TLS handshake after `AUTH TLS` must complete within this timeout or 60 seconds,
+    /// whichever is shorter. This limit covers the entire handshake: receiving bytes does not
+    /// restart it, so an incomplete handshake cannot keep a connection open indefinitely.
+    /// Server shutdown also interrupts an incomplete handshake.
+    ///
     /// # Example
     ///
     /// ```rust
