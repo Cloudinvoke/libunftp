@@ -258,6 +258,11 @@ where
 
         // The control channel event loop
         slog::info!(logger, "Starting control loop");
+        // Whether a password is being checked, which happens in another task. The next command waits for the
+        // outcome: a client that sends commands ahead expects them to run in order, as RFC 959 says
+        // (https://www.rfc-editor.org/rfc/rfc959#section-5.4), and would be refused as not logged in.
+        // Checking in the loop itself would keep it from handling the idle timeout and a shutdown.
+        let mut checking_password = false;
         loop {
             let incoming = if let Ok(msg) = follow_up_rx.try_recv() {
                 // The last command isn't finished. This goes first: a client may have sent its next command
@@ -268,7 +273,7 @@ where
                 let mut incoming = None;
                 let mut timeout_delay = Box::pin(tokio::time::sleep(idle_session_timeout));
                 tokio::select! {
-                    cmd = command_source.next() => {
+                    cmd = command_source.next(), if !checking_password => {
                         match cmd {
                             Some(cmd_result) => incoming = Some(cmd_result.flatten().map(Event::Command)),
                             None => {
@@ -319,10 +324,16 @@ where
 
                     let auth_tls = matches!(event, Event::Command(Command::Auth { protocol: AuthParam::Tls }));
                     let clear_cmd_chan = matches!(event, Event::Command(Command::Ccc));
+                    let pass = matches!(event, Event::Command(Command::Pass { .. }));
+                    if matches!(event, Event::InternalMsg(ControlChanMsg::AuthSuccess { .. } | ControlChanMsg::AuthFailed)) {
+                        checking_password = false;
+                    }
 
                     let handle_result = match event_chain.handle(event).await {
                         Err(e) => Err(e),
                         Ok(reply) => {
+                            // PASS has no reply of its own only if the check has started.
+                            checking_password |= pass && matches!(reply, Reply::None);
                             let transition = if auth_tls
                                 && matches!(
                                     reply,

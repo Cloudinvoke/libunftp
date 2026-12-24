@@ -708,12 +708,15 @@ async fn clients_reject_clear_data_when_required() {
 #[ignore = "requires lftp and GNU wget"]
 async fn plain_clients_and_wget_restart() {
     let server = server(TlsFlags::default(), FtpsSessionReuse::Optional).await;
-    let script = format!(
-        "set cmd:fail-exit yes; set net:max-retries 1; set ftp:ssl-allow no; \
-         open -u anonymous,test ftp://{}; cat payload; bye",
-        server.addr
-    );
-    assert_eq!(run("lftp", &["--norc", "-c", &script]).await.stdout, CONTENT.as_bytes());
+    // Without sync mode, lftp sends the login and the commands after it without waiting for replies.
+    for sync in ["on", "off"] {
+        let script = format!(
+            "set cmd:fail-exit yes; set net:max-retries 1; set ftp:ssl-allow no; set ftp:sync-mode {sync}; \
+             open -u anonymous,test ftp://{}; cat payload; bye",
+            server.addr
+        );
+        assert_eq!(run("lftp", &["--norc", "-c", &script]).await.stdout, CONTENT.as_bytes());
+    }
     let url = format!("ftp://{}/payload", server.addr);
     assert_eq!(
         run("wget", &["--no-config", "--no-proxy", "--tries=1", "-O", "-", &url]).await.stdout,
