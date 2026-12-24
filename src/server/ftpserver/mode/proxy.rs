@@ -1,7 +1,7 @@
 use crate::ServerError;
 use crate::server::chancomms::{SwitchboardReceiver, SwitchboardSender};
 use crate::server::controlchan;
-use crate::server::ftpserver::listen_prebound::PreboundListener;
+use crate::server::ftpserver::listen_prebound::{PreboundListener, pause_after_accept_error};
 use crate::server::proxy_protocol::{ProxyHeaderReceived, spawn_proxy_header_parsing};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::mpsc::{Receiver, Sender, channel};
@@ -25,7 +25,14 @@ where
             // - channel messages originating from PASV, to handle the passive listening port
 
             tokio::select! {
-                Ok((tcp_stream, socket_addr)) = self.listener.accept() => {
+                accepted = self.listener.accept() => {
+                    let (tcp_stream, socket_addr) = match accepted {
+                        Ok(accepted) => accepted,
+                        Err(err) => {
+                            pause_after_accept_error(&self.logger, err).await;
+                            continue;
+                        }
+                    };
                     // Refuse peers the filter does not allow before reading anything, so their
                     // PROXY header is never trusted.
                     if let Some(filter) = &self.peer_filter && !filter(socket_addr) {
@@ -56,7 +63,11 @@ where
                             slog::info!(self.logger, "Incoming data connection: {:?} ({:?}) (range: {:?})", connection, socket_addr, self.options.passive_ports);
                             if !self.options.passive_ports.contains(&destination_port) {
                                 slog::warn!(self.logger, "Incoming proxy connection going to unconfigured port! This port is not configured as a passive listening port: port {} not in passive port range {:?}", destination_port, self.options.passive_ports);
-                                tcp_stream.shutdown().await?;
+                                // This fails if the client has reset the connection, which is no
+                                // reason to stop the server.
+                                if let Err(err) = tcp_stream.shutdown().await {
+                                    slog::debug!(self.logger, "Could not close the connection: {:?}", err);
+                                }
                                 continue;
                             }
                             self.dispatch_data_connection(tcp_stream, connection).await;

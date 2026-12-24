@@ -24,7 +24,7 @@ use crate::{
         controlchan::{
             Reply, ReplyCode,
             error::ControlChanError,
-            handler::{CommandContext, CommandHandler},
+            handler::{CommandContext, CommandHandler, follow_up},
         },
     },
     storage::{Metadata, StorageBackend},
@@ -32,7 +32,6 @@ use crate::{
 use async_trait::async_trait;
 use bytes::Bytes;
 use std::sync::Arc;
-use tokio::sync::mpsc::Sender;
 
 #[derive(Debug)]
 pub struct Stat {
@@ -74,40 +73,24 @@ where
                 Ok(Reply::new_multiline(ReplyCode::SystemStatus, text))
             }
             Some(path) => {
-                let path: &str = std::str::from_utf8(&path)?;
-                let path_str = path.to_string();
-                let path = path.to_owned();
-
-                let session = args.session.lock().await;
-                let user = session.user.clone();
-                let storage = Arc::clone(&session.storage);
-
-                let tx_success: Sender<ControlChanMsg> = args.tx_control_chan.clone();
-                let tx_fail: Sender<ControlChanMsg> = args.tx_control_chan.clone();
-                let logger = args.logger;
-
-                tokio::spawn(async move {
-                    match storage.list_vec((*user).as_ref().unwrap(), path).await {
-                        Ok(lines) => {
-                            slog::info!(logger, "STAT: Successfully listed file or directory {:?}", path_str);
-                            if let Err(err) = tx_success
-                                .send(ControlChanMsg::CommandChannelReply(Reply::new_multiline(ReplyCode::CommandOkay, lines)))
-                                .await
-                            {
-                                slog::warn!(logger, "STAT: Could not send internal message to notify of STAT success: {}", err);
-                            }
-                        }
-                        Err(e) => {
-                            // Preserve PermissionDenied so refused listings receive RFC 959's
-                            // 550 ("File unavailable"), rather than a transient local error.
-                            slog::info!(logger, "STAT: Failure listing file or directory {:?}", path_str);
-                            if let Err(err) = tx_fail.send(ControlChanMsg::StorageError(e)).await {
-                                slog::warn!(logger, "STAT: Could not send internal message to notify of STAT failure: {}", err);
-                            }
-                        }
+                let (user, storage, path) = {
+                    let session = args.session.lock().await;
+                    let path = session.cwd.join(String::from_utf8_lossy(&path).as_ref());
+                    (session.user.clone(), Arc::clone(&session.storage), path)
+                };
+                match storage.list_vec((*user).as_ref().unwrap(), &path).await {
+                    Ok(lines) => {
+                        slog::info!(args.logger, "STAT: Successfully listed file or directory {:?}", path);
+                        Ok(Reply::new_multiline(ReplyCode::CommandOkay, lines))
                     }
-                });
-                Ok(Reply::none())
+                    Err(err) => {
+                        // Preserve PermissionDenied so refused listings receive RFC 959's
+                        // 550 ("File unavailable"), rather than a transient local error.
+                        slog::info!(args.logger, "STAT: Failure listing file or directory {:?}", path);
+                        follow_up(&args.tx_follow_up, ControlChanMsg::StorageError(err))?;
+                        Ok(Reply::none())
+                    }
+                }
             }
         }
     }

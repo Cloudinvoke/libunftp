@@ -6,17 +6,16 @@ use crate::server::switchboard::{SocketAddrPair, Switchboard};
 use crate::{
     auth::UserDetail,
     server::{
-        Reply,
-        chancomms::{PassiveCommand, PortAllocationError, SwitchboardMessage},
+        chancomms::{PortAllocationError, SwitchboardMessage},
         datachan::spawn_processing,
         ftpserver::chosen::OptionsHolder,
-        session::SharedSession,
     },
     storage::StorageBackend,
 };
-use std::{net::IpAddr, sync::Arc};
+use std::{future::poll_fn, io::ErrorKind, sync::Arc, task::Poll, time::Duration};
 use tokio::io::AsyncWriteExt;
-use tokio::sync::oneshot;
+
+pub(super) const ACCEPT_ERROR_PAUSE: Duration = Duration::from_millis(200);
 
 // PreboundListener binds to port(s) in advance including passive ports
 pub(super) struct PreboundListener<Storage, User>
@@ -44,21 +43,20 @@ where
 {
     pub(crate) async fn handle_switchboard_message(&mut self, msg: SwitchboardMessage<Storage, User>) {
         match msg {
-            SwitchboardMessage::AssignDataPortCommand(session_arc, command, tx) => {
-                self.select_and_register_passive_port(session_arc, command, tx).await;
-            }
-            // This is sent from the control loop when it exits, so that the port is freed
-            SwitchboardMessage::CloseDataPortCommand(session_arc) => {
-                let session = session_arc.lock().await;
-                if let Some(active_datachan) = &session.switchboard_active_datachan {
-                    slog::info!(
-                        self.logger,
-                        "Unregistering active data channel port because the control channel is closing {:?}",
-                        active_datachan
-                    );
-                    self.switchboard.unregister_by_key(active_datachan);
+            SwitchboardMessage::AssignDataPortCommand {
+                session,
+                client,
+                previous,
+                reply_tx,
+            } => {
+                slog::info!(self.logger, "Received internal message to allocate data port");
+                let result = self.switchboard.reserve(session, client, previous).await.map_err(|_| PortAllocationError);
+                if reply_tx.send(result).is_err() {
+                    slog::error!(self.logger, "Could not send port allocation reply to PASV handler");
                 }
             }
+            // This is sent from the control loop when it exits, so that the port is freed
+            SwitchboardMessage::CloseDataPortCommand(session, data_port) => self.switchboard.unregister(&data_port, &session),
         }
     }
 
@@ -67,10 +65,17 @@ where
     // hashmap, and then calls the spawn_data_processing function with
     // the tcp_stream
     pub(crate) async fn dispatch_data_connection(&mut self, mut tcp_stream: tokio::net::TcpStream, connection: SocketAddrPair) {
-        match self.switchboard.get_session_by_connection_pair(&connection).await {
+        match self.switchboard.take_session_by_connection_pair(&connection).await {
             Some(session) => {
-                spawn_processing(self.logger.clone(), session, tcp_stream, Some(connection.source.ip())).await;
-                self.switchboard.unregister_by_connection_pair(&connection);
+                let source = connection.source.ip();
+                let mut processing = Box::pin(spawn_processing(self.logger.clone(), session, tcp_stream, Some(source)));
+                // Usually this finishes at once. If a transfer is running in the session it has to wait
+                // for that, and the other clients must not wait with it. The first poll is still done
+                // here, as it queues for the session. Otherwise a PASV command could go first, and get
+                // this connection for its own.
+                if poll_fn(|cx| Poll::Ready(processing.as_mut().poll(cx))).await.is_pending() {
+                    tokio::spawn(processing);
+                }
             }
             None => {
                 slog::warn!(self.logger, "Unexpected connection ({:?})", connection);
@@ -80,48 +85,40 @@ where
             }
         }
     }
+}
 
-    async fn select_and_register_passive_port(
-        &mut self,
-        session_arc: SharedSession<Storage, User>,
-        command: PassiveCommand,
-        tx: oneshot::Sender<Result<Reply, PortAllocationError>>,
+/// Logs that a connection could not be accepted, and waits a moment. The usual cause is that the process
+/// has no file descriptors left. The connection then stays in the queue, so the next attempt fails at
+/// once in the same way, and without a pause the loop would take a whole CPU and flood the log.
+pub(super) async fn pause_after_accept_error(logger: &slog::Logger, err: std::io::Error) {
+    slog::error!(logger, "Error accepting incoming connection: {:?}", err);
+    // These are about the one connection that is now gone from the queue.
+    if matches!(
+        err.kind(),
+        ErrorKind::ConnectionAborted | ErrorKind::ConnectionReset | ErrorKind::ConnectionRefused
     ) {
-        slog::info!(self.logger, "Received internal message to allocate data port");
+        return;
+    }
+    tokio::time::sleep(ACCEPT_ERROR_PAUSE).await;
+}
 
-        let connection = session_arc.lock().await.control_connection;
-        let Some(connection) = connection else {
-            slog::error!(self.logger, "Could not allocate port for session without connection details");
-            if tx.send(Err(PortAllocationError)).is_err() {
-                slog::error!(self.logger, "Could not send port allocation error to PASV handler");
-            }
-            return;
-        };
+#[cfg(test)]
+mod tests {
+    use super::{ACCEPT_ERROR_PAUSE, pause_after_accept_error};
+    use std::{
+        io::{Error, ErrorKind},
+        time::Instant,
+    };
 
-        // Refuse PASV on IPv6 before reserving a switchboard entry; PASV cannot encode an IPv6 address.
-        // EPSV replies with the port only, so it works on either.
-        let pasv_ip = match (command, connection.destination.ip().to_canonical()) {
-            (PassiveCommand::Epsv, _) => None,
-            (PassiveCommand::Pasv, IpAddr::V4(ip)) => Some(ip),
-            (PassiveCommand::Pasv, IpAddr::V6(_)) => {
-                slog::warn!(self.logger, "PASV is not supported on an IPv6 control connection");
-                if tx.send(Err(PortAllocationError)).is_err() {
-                    slog::error!(self.logger, "Could not send port allocation error to PASV handler");
-                }
-                return;
-            }
-        };
+    #[tokio::test]
+    async fn only_an_accept_error_that_will_come_back_makes_the_listener_pause() {
+        let logger = slog::Logger::root(slog::Discard, slog::o!());
+        let start = Instant::now();
+        pause_after_accept_error(&logger, ErrorKind::ConnectionAborted.into()).await;
+        assert!(start.elapsed() < ACCEPT_ERROR_PAUSE);
 
-        let result = match self.switchboard.reserve(session_arc.clone()).await {
-            Ok(port) => Ok(match pasv_ip {
-                Some(ip) => super::controlchan::commands::make_pasv_reply(&self.logger, self.options.passive_host.clone(), &ip, port).await,
-                None => super::controlchan::commands::make_epsv_reply(port),
-            }),
-            Err(_) => Err(PortAllocationError),
-        };
-
-        if tx.send(result).is_err() {
-            slog::error!(self.logger, "Could not send port allocation reply to PASV handler");
-        }
+        let start = Instant::now();
+        pause_after_accept_error(&logger, Error::other("Too many open files")).await;
+        assert!(start.elapsed() >= ACCEPT_ERROR_PAUSE);
     }
 }

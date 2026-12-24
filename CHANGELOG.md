@@ -5,6 +5,22 @@
 - Quote the path in the `257` reply to `MKD`, as RFC 959 requires, so clients such as Python's `ftplib` can read the new directory's name from it. `MKD` and `PWD` now also double a double quote inside a name ([#697](https://github.com/Cloudinvoke/libunftp/issues/697)).
 - Add the `MFMT` command, which sets the modification time of a file so backup and sync clients can keep source timestamps after upload. Timestamps may carry fractional seconds, and the reply reports the time the backend actually stored. Storage backends opt in with the new `FEATURE_MFMT` flag and `StorageBackend::set_modified`, which returns that stored time. The default method returns `CommandNotImplemented`, so external backends keep compiling, and the server only advertises and accepts `MFMT` for backends that set the flag. `unftp-sbe-fs` supports it ([#623](https://github.com/Cloudinvoke/libunftp/issues/623)).
 - Apply a `REST` offset to one transfer command only, even if that transfer fails or is rejected because it requires TLS on the data channel. The offset used to survive a failure, so a client's next plain `STOR` was written at the old offset, corrupting the file while reporting success, and its next `RETR` left out the start of the file.
+- Fix sessions that hang for good, where the control loop waited for room in a queue that only it empties. A client could cause this without logging in, by sending `QUIT` along with `PASS`. The idle timeout did not end such a session either, so its connection stayed open until the server stopped, and enough of them used up all file descriptors. A login or transfer that finished while `CWD`, `RMD`, `RNFR`, `RNTO` or `QUIT` ran could do the same.
+- Carry out commands that a client sends without waiting for the replies one after the other, and reply in that order. `MKD`, `DELE`, `SIZE`, `MDTM`, `MFMT`, `SITE MD5` and `STAT` with a path used to run alongside the next command, so `CWD` right after `MKD` could fail.
+- In pooled and proxy protocol mode, keep serving other clients while one leaves, or asks for a new passive port, during a transfer, and while the passive host name is looked up. A session no longer takes away the passive port of another session from the same address. The last port of the range is now used too, and a range of one port works.
+- Pause after a connection could not be accepted. Without file descriptors, the listener used a whole CPU and flooded the log.
+- Take the path of `MLST` and `STAT` from the working directory instead of the root. `STAT` with a path that is not UTF-8 no longer closes the connection.
+- Take the path of a transfer command from the working directory at the time of the command, and not from the one in which the data connection was opened.
+- Resolve `.` and `..` in `CWD`, so that `PWD` shows a clean path and `CDUP` goes to the right directory after `CWD ..`.
+- Refuse `APPE` if the storage back-end fails to look up the size of the file. The file used to be replaced with the new data.
+- Refuse a client certificate login for a disabled account, and send the `LoggedIn` presence event for one that succeeds.
+- Count each failed login towards the `FailedLoginsPolicy` when several happen at once.
+- Close the data connection properly when a listing fails, close one that can't be used anymore at once, and count received bytes once in the metrics.
+- `unftp-core`: `ClientCert::verify_cn` compares the whole Common Name. It used to look for the text anywhere in the subject, so a valid certificate for `malice`, or for an organization called `alice`, was accepted for `alice`. **Check `allowed_cn` in the `unftp-auth-jsonfile` credentials**: a part of the name, or another field of the subject, does not match anymore.
+- `unftp-auth-jsonfile`: Refuse credentials with an incomplete or invalid PBKDF2 hash. They were read as an account without a password, for which a client certificate alone was enough. Passwords are now checked on a separate thread, so that a check does not hold up other sessions, and it takes the same time to refuse an unknown user as a wrong password.
+- `unftp-auth-rest`: Return the username as the client sent it, also if it has characters that are escaped in JSON.
+- `unftp-sbe-fs`: Leave out a file that is removed while its directory is listed, instead of failing the listing.
+- `unftp-sbe-gcs`: Refuse `APPE` to an existing object and `STOR` after `REST` with `502`. They replaced the object with only the new part. Encode the page token when listing a large directory.
 
 ### libunftp 0.27.2
 

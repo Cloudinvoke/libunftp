@@ -12,14 +12,13 @@ use crate::{
         controlchan::{
             Reply,
             error::ControlChanError,
-            handler::{CommandContext, CommandHandler},
+            handler::{CommandContext, CommandHandler, follow_up},
         },
     },
     storage::{Metadata, StorageBackend},
 };
 use async_trait::async_trait;
 use std::sync::Arc;
-use tokio::sync::mpsc::Sender;
 
 #[derive(Debug)]
 pub struct Dele {
@@ -41,29 +40,18 @@ where
 {
     #[tracing_attributes::instrument]
     async fn handle(&self, args: CommandContext<Storage, User>) -> Result<Reply, ControlChanError> {
-        let session = args.session.lock().await;
-        let storage = Arc::clone(&session.storage);
-        let user = session.user.clone();
-        let path = session.cwd.join(self.path.clone());
+        let (user, storage, path) = {
+            let session = args.session.lock().await;
+            (session.user.clone(), Arc::clone(&session.storage), session.cwd.join(&self.path))
+        };
         let path_str = path.to_string_lossy().to_string();
-        let tx_success: Sender<ControlChanMsg> = args.tx_control_chan.clone();
-        let tx_fail: Sender<ControlChanMsg> = args.tx_control_chan.clone();
-        let logger = args.logger;
-        tokio::spawn(async move {
-            match storage.del((*user).as_ref().unwrap(), path).await {
-                Ok(_) => {
-                    slog::info!(logger, "DELE: Successfully removed file {:?}", path_str);
-                    if let Err(err) = tx_success.send(ControlChanMsg::DelFileSuccess { path: path_str }).await {
-                        slog::warn!(logger, "DELE: Could not send internal message to notify of DELE success: {}", err);
-                    }
-                }
-                Err(err) => {
-                    if let Err(err) = tx_fail.send(ControlChanMsg::StorageError(err)).await {
-                        slog::warn!(logger, "DELE: Could not send internal message to notify of DELE error: {}", err);
-                    }
-                }
+        match storage.del((*user).as_ref().unwrap(), path).await {
+            Ok(_) => {
+                slog::info!(args.logger, "DELE: Successfully removed file {:?}", path_str);
+                follow_up(&args.tx_follow_up, ControlChanMsg::DelFileSuccess { path: path_str })?;
             }
-        });
+            Err(err) => follow_up(&args.tx_follow_up, ControlChanMsg::StorageError(err))?,
+        }
         Ok(Reply::none())
     }
 }

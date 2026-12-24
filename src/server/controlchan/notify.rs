@@ -52,7 +52,7 @@ where
     async fn handle(&mut self, event: Event) -> Result<Reply, ControlChanError> {
         let events = if let Event::InternalMsg(msg) = &event {
             let presence_event = match msg {
-                ControlChanMsg::AuthSuccess { username, trace_id } => {
+                ControlChanMsg::AuthSuccess { username, trace_id, .. } => {
                     self.username.clone_from(username);
                     self.trace_id = *trace_id;
                     Some(notification::PresenceEvent::LoggedIn)

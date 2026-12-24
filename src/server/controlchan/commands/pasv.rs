@@ -9,7 +9,6 @@
 use crate::{
     auth::UserDetail,
     server::{
-        chancomms::PassiveCommand,
         controlchan::{
             Reply, ReplyCode,
             error::ControlChanError,
@@ -61,11 +60,11 @@ where
 {
     #[tracing_attributes::instrument]
     async fn handle(&self, args: CommandContext<Storage, User>) -> Result<Reply, ControlChanError> {
-        passive_common::handle(self, args, PassiveCommand::Pasv).await
+        passive_common::handle(self, args).await
     }
 }
 
-pub async fn make_pasv_reply(logger: &slog::Logger, passive_host: PassiveHost, conn_ip: &Ipv4Addr, port: u16) -> Reply {
+async fn make_pasv_reply(logger: &slog::Logger, passive_host: PassiveHost, conn_ip: &Ipv4Addr, port: u16) -> Reply {
     let p1 = port >> 8;
     let p2 = port - (p1 * 256);
     let octets = match passive_host {

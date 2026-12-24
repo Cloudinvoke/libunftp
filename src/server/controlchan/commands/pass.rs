@@ -127,6 +127,7 @@ where
                                         ControlChanMsg::AuthSuccess {
                                             username,
                                             trace_id: session.trace_id,
+                                            via_cert: false,
                                         }
                                     }
                                 }
