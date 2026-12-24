@@ -175,11 +175,16 @@ impl<User: UserDetail> StorageBackend<User> for CloudStorage {
         self.gcs.get(path, start_pos).await
     }
 
-    async fn put<P, B>(&self, _user: &User, reader: B, path: P, _start_pos: u64) -> Result<u64, Error>
+    async fn put<P, B>(&self, _user: &User, reader: B, path: P, start_pos: u64) -> Result<u64, Error>
     where
         P: AsRef<Path> + Send + Debug,
         B: tokio::io::AsyncRead + Send + Sync + Unpin + 'static,
     {
+        // An upload always replaces the whole object. Without this check, APPE and a resumed STOR would
+        // report success and leave only the new part, without the data that was there before.
+        if start_pos > 0 {
+            return Err(ErrorKind::CommandNotImplemented.into());
+        }
         let item = self.gcs.upload(path, reader).await?;
 
         Ok(item.to_metadata()?.len())
