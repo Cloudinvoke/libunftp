@@ -162,6 +162,29 @@ async fn quit_ends_the_session_while_the_outcome_of_a_login_is_waiting() {
     futures_util::future::join_all(clients).await;
 }
 
+/// Checks passwords forever, like a back-end that depends on a service that doesn't answer.
+#[derive(Debug)]
+struct Stuck;
+
+#[async_trait]
+impl Authenticator for Stuck {
+    async fn authenticate(&self, _username: &str, _creds: &Credentials) -> Result<Principal, AuthenticationError> {
+        std::future::pending().await
+    }
+}
+
+/// Commands wait for the outcome of a login, so there must be an end to that.
+#[tokio::test]
+async fn the_idle_timeout_ends_a_session_whose_login_has_no_outcome() {
+    let server = TestServer::start_with(|builder| builder.authenticator(Arc::new(Stuck)).idle_session_timeout(1)).await;
+    let mut client = Client::connect(server.addr).await;
+    client.send("USER a\r\nPASS b\r\nNOOP").await;
+    client.expect_reply("331 ").await;
+    client.expect_reply("221 Session timed out").await;
+    let mut rest = String::new();
+    in_time("the connection to close", client.0.read_to_string(&mut rest)).await.unwrap();
+}
+
 #[tokio::test]
 async fn commands_sent_during_a_transfer_are_answered_after_it() {
     let server = start().await;

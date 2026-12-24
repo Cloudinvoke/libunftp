@@ -240,32 +240,40 @@ async fn a_second_user_before_the_password_does_not_replace_the_first() {
     client.assert_user("alice").await;
 }
 
+// lftp does this with `ftp:sync-mode off`. Its commands used to be refused with 530.
 #[tokio::test(flavor = "current_thread")]
-async fn commands_are_refused_while_the_password_is_checked() {
+async fn commands_sent_after_the_password_wait_for_its_outcome() {
     let client = Client::connect().await;
     client.command("USER alice", "331").await;
-    client.send("PASS slow").await;
-    for command in PROTECTED {
-        client.command(command, "530").await;
-    }
+    client.send("PASS slow\r\nSIZE identity").await;
+    let early = tokio::time::timeout(Duration::from_millis(200), client.expect("")).await;
+    assert!(early.is_err(), "a command overtook the password check: {early:?}");
     client.gate.add_permits(1);
     client.expect("230").await;
-    client.assert_user("alice").await;
+    client.expect("213 5").await;
+
+    // Waiting for the outcome must not mean assuming that it is good.
+    let client = Client::connect().await;
+    client
+        .send("USER alice\r\nPASS wrong\r\nSIZE identity\r\nUSER alice\r\nPASS good\r\nSIZE identity")
+        .await;
+    for code in ["331", "530", "530", "331", "230", "213 5"] {
+        client.expect(code).await;
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn the_name_cannot_change_while_the_password_is_checked() {
     let client = Client::connect().await;
     client.command("USER alice", "331").await;
-    client.send("PASS slow").await;
 
-    // If this second password were checked too, its failure would let the client send another
-    // USER, and the first check would then log alice in under that name.
-    client.command("PASS wrong", "503").await;
-    client.command("USER admin", "503").await;
-
+    // If this second password were checked along with the first, its failure would let the client
+    // send another USER, and the first check would then log alice in under that name.
+    client.send("PASS slow\r\nPASS wrong\r\nUSER admin").await;
     client.gate.add_permits(1);
     client.expect("230").await;
+    client.expect("530").await;
+    client.expect("503").await;
     client.assert_user("alice").await;
 }
 
