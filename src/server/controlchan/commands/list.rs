@@ -53,6 +53,7 @@ where
                 let request = DataChanRequest {
                     command: cmd,
                     data_tls: session.data_tls,
+                    start_pos: 0,
                 };
                 tokio::spawn(async move {
                     if let Err(err) = tx.send(request).await {

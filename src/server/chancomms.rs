@@ -54,11 +54,17 @@ pub enum DataChanCmd {
 ///
 /// The data channel must use this level rather than the one in force when the client connected:
 /// a client could otherwise connect after `PROT C` and switch back to `PROT P` before the transfer.
+///
+/// The `REST` offset travels with the command for a similar reason. Taking it out of the session
+/// when the command arrives uses it up whether or not the transfer succeeds. If it stayed behind
+/// after a failure, the client's next upload would be written at the old offset.
 #[derive(PartialEq, Eq, Debug)]
 pub struct DataChanRequest {
     pub command: DataChanCmd,
     /// Whether the transfer must use TLS (`PROT P`).
     pub data_tls: bool,
+    /// Where to start reading or writing the file (`REST`). Zero for commands that `REST` does not apply to.
+    pub start_pos: u64,
 }
 
 impl DataChanCmd {

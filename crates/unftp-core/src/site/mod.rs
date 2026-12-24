@@ -321,6 +321,11 @@ where
     }
 
     /// The storage backend for this snapshot.
+    ///
+    /// This is the application backend, without libunftp's built-in-command permission
+    /// wrapper. Handlers must check `UserDetail::storage_permissions()` (and any
+    /// operation-specific policy) before accessing storage. This preserves concrete
+    /// backend types for existing extensions.
     pub fn storage(&self) -> &Storage {
         &self.storage
     }

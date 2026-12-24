@@ -10,6 +10,7 @@ mod password;
 mod proxy_protocol;
 mod session;
 pub(crate) mod shutdown;
+mod storage_permissions;
 mod switchboard;
 mod tls;
 
