@@ -37,6 +37,15 @@ impl StorageBackend<TestUser> for Spy {
     fn supported_features(&self) -> u32 {
         123
     }
+    async fn set_modified<P: AsRef<Path> + Send + Debug>(
+        &self,
+        user: &TestUser,
+        path: P,
+        modified: std::time::SystemTime,
+    ) -> storage::Result<std::time::SystemTime> {
+        self.calls.lock().unwrap().push("set_modified");
+        Ok(modified)
+    }
     async fn metadata<P: AsRef<Path> + Send + Debug>(&self, user: &TestUser, path: P) -> storage::Result<Self::Metadata> {
         {
             self.calls.lock().unwrap().push("metadata");
@@ -189,6 +198,12 @@ async fn rejects_before_delegation_and_preserves_overrides() {
         let _ = storage.get(&user, "p", 0).await;
         let _ = storage.get_into(&user, "p", 0, &mut tokio::io::sink()).await;
         let _ = storage.put(&user, tokio::io::empty(), "p", 0).await;
+        let result = storage.set_modified(&user, "p", std::time::SystemTime::UNIX_EPOCH).await;
+        if permissions.contains(StoragePermissions::PUT) {
+            assert_eq!(result.unwrap(), std::time::SystemTime::UNIX_EPOCH);
+        } else {
+            assert_eq!(result.unwrap_err().kind(), storage::ErrorKind::PermissionDenied);
+        }
         let _ = storage.rename(&user, "p", "q").await;
         let _ = storage.del(&user, "p").await;
         let _ = storage.mkd(&user, "p").await;
@@ -205,6 +220,7 @@ async fn rejects_before_delegation_and_preserves_overrides() {
             (StoragePermissions::GET, "get"),
             (StoragePermissions::GET, "get_into"),
             (StoragePermissions::PUT, "put"),
+            (StoragePermissions::PUT, "set_modified"),
             (StoragePermissions::RENAME, "rename"),
             (StoragePermissions::DEL, "del"),
             (StoragePermissions::MK_DIR, "mkd"),

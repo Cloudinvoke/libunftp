@@ -166,6 +166,12 @@ where
         self.require(StoragePermissions::PUT)?;
         self.inner.put(user, input, path, start_pos).await
     }
+    // MFMT mutates file metadata, so it needs write access just like an upload.
+    // Forward the backend override rather than inheriting the unsupported default.
+    async fn set_modified<P: AsRef<Path> + Send + Debug>(&self, user: &U, path: P, modified: std::time::SystemTime) -> storage::Result<std::time::SystemTime> {
+        self.require(StoragePermissions::PUT)?;
+        self.inner.set_modified(user, path, modified).await
+    }
     async fn rename<P: AsRef<Path> + Send + Debug>(&self, user: &U, from: P, to: P) -> storage::Result<()> {
         self.require(StoragePermissions::RENAME)?;
         self.inner.rename(user, from, to).await
