@@ -56,6 +56,11 @@ enum ControlChannelTransition {
     DowngradeToPlaintext,
 }
 
+/// Maximum time allowed for the TLS handshake after `AUTH TLS`. A client that goes silent there must
+/// not hold its connection for as long as an idle session may last. This is longer than the limit for
+/// data connections, because those normally resume a session and this is a full handshake.
+const AUTH_TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(60);
+
 #[derive(Debug, Clone)]
 pub struct Config<Storage, User>
 where
@@ -347,7 +352,19 @@ where
                             // anything else is read from the plain connection.
                             slog::info!(logger, "Upgrading control channel to TLS");
                             let channel = reply_sink.reunite(command_source).expect("halves of the same control channel");
-                            let (io, cert_chain) = match accept_tls(channel, &ftps_config).await {
+                            // Nothing else limits the handshake: this loop is where the idle timeout and
+                            // the shutdown signal are checked, and it stands still meanwhile.
+                            let limit = idle_session_timeout.min(AUTH_TLS_HANDSHAKE_TIMEOUT);
+                            let accepted = tokio::select! {
+                                accepted = tokio::time::timeout(limit, accept_tls(channel, &ftps_config)) => {
+                                    accepted.unwrap_or_else(|_| Err(std::io::Error::other(format!("handshake not completed within {limit:?}"))))
+                                }
+                                _ = shutdown.listen() => {
+                                    slog::info!(logger, "Closing control connection during the TLS handshake because of shutdown signal");
+                                    return;
+                                }
+                            };
+                            let (io, cert_chain) = match accepted {
                                 Ok(accepted) => accepted,
                                 Err(err) => {
                                     slog::warn!(logger, "Closing control channel. Could not upgrade to TLS: {}", err);

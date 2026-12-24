@@ -1439,6 +1439,104 @@ async fn auth_tls_rejects_plaintext_without_stalling() {
     .unwrap();
 }
 
+/// Connects and gets the 234 reply to `AUTH TLS`. The TLS handshake is left to the caller.
+fn connect_and_ask_for_tls(addr: SocketAddr) -> TcpStream {
+    let mut stream = TcpStream::connect(addr).unwrap();
+    // Well above the limits that the callers set for the server, so running into it means that the
+    // server does not close the connection.
+    stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    assert!(read_line(&mut stream).unwrap().starts_with("220"));
+    assert!(plain_cmd(&mut stream, "AUTH TLS").starts_with("234"));
+    stream
+}
+
+/// Waits for the server to close the connection, and returns how long that took.
+fn wait_for_close(mut stream: TcpStream) -> Duration {
+    let start = Instant::now();
+    match stream.read(&mut [0; 64]) {
+        Ok(0) => {}
+        // Windows reports an aborted connection when the client wrote after the server had closed it.
+        Err(err) if matches!(err.kind(), std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted) => {}
+        other => panic!("the server did not close the connection: {other:?}"),
+    }
+    start.elapsed()
+}
+
+/// A client can go silent after `AUTH TLS`, on purpose or because its connection got lost. The
+/// server must not keep the connection open forever.
+#[tokio::test(flavor = "current_thread")]
+async fn auth_tls_handshake_is_limited_by_the_idle_timeout() {
+    let root = TempRoot::new("auth_tls_silent");
+    let root_path = root.0.clone();
+    let server = ServerBuilder::new(Box::new(move || Filesystem::new(root_path.clone()).unwrap()))
+        .ftps(CERTS, KEY)
+        .idle_session_timeout(1)
+        .build()
+        .unwrap();
+    let addr = start_ephemeral_server(server).await;
+    tokio::task::spawn_blocking(move || {
+        let silent = connect_and_ask_for_tls(addr);
+        // Data must not extend the limit, or a client could send one byte at a time.
+        let mut slow = connect_and_ask_for_tls(addr);
+        let started = Instant::now();
+        slow.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
+        let mut hello = Vec::new();
+        ClientConnection::new(client_config(), ServerName::try_from("localhost").unwrap())
+            .unwrap()
+            .write_tls(&mut hello)
+            .unwrap();
+        // Keep sending an incomplete ClientHello until closure. A per-read idle timer would
+        // keep this connection alive, so require closure within three times the one-second
+        // handshake deadline, allowing scheduling slack without accepting a reset deadline.
+        let deadline = Duration::from_secs(3);
+        let mut bytes = hello.iter();
+        loop {
+            assert!(started.elapsed() < deadline, "incoming bytes extended the TLS handshake deadline");
+            let byte = bytes.next().expect("the ClientHello must remain incomplete during the test");
+            let _ = slow.write_all(&[*byte]);
+            match slow.read(&mut [0; 64]) {
+                Ok(0) => break,
+                Err(err) if matches!(err.kind(), std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted) => break,
+                Err(err) if matches!(err.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
+                other => panic!("unexpected response to an incomplete ClientHello: {other:?}"),
+            }
+        }
+        assert!(started.elapsed() < deadline, "TLS handshake closure exceeded the deadline");
+        wait_for_close(silent);
+
+        // A client that does complete the handshake is not affected.
+        let mut client = FtpsControlClient::connect_and_login(&addr.to_string(), client_config());
+        assert!(client.cmd("NOOP").starts_with("200"));
+    })
+    .await
+    .unwrap();
+}
+
+/// Shutdown waits for the sessions to end, so an open handshake must not hold it up.
+#[tokio::test(flavor = "multi_thread")]
+async fn shutdown_interrupts_the_auth_tls_handshake() {
+    let root = TempRoot::new("auth_tls_shutdown");
+    let root_path = root.0.clone();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let server = ServerBuilder::new(Box::new(move || Filesystem::new(root_path.clone()).unwrap()))
+        .ftps(CERTS, KEY)
+        .shutdown_indicator(async {
+            let _ = stopped.await;
+            libunftp::options::Shutdown::new().grace_period(Duration::from_secs(5))
+        })
+        .build()
+        .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_task = tokio::spawn(server.listen_with_listener(listener));
+
+    let stream = tokio::task::spawn_blocking(move || connect_and_ask_for_tls(addr)).await.unwrap();
+    stop.send(()).unwrap();
+    // This is an error if a session is still open after the grace period.
+    server_task.await.unwrap().unwrap();
+    tokio::task::spawn_blocking(move || wait_for_close(stream)).await.unwrap();
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn unauthenticated_data_commands_return_530_before_data_tls_check() {
     use libunftp::options::FtpsRequired;
