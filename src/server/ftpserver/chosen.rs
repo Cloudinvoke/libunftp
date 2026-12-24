@@ -4,7 +4,7 @@ use crate::notification::{DataListener, PresenceListener};
 use crate::options::ActivePassiveMode;
 use crate::{
     auth::AuthenticationPipeline,
-    options::{FtpsRequired, FtpsSessionReuse, PassiveHost, SiteMd5},
+    options::{FtpsNegotiation, FtpsRequired, FtpsSessionReuse, PassiveHost, SiteMd5},
     server::controlchan::{self, handler::SiteCommand},
     server::tls::FtpsConfig,
 };
@@ -34,6 +34,7 @@ where
     pub ftps_required_control_chan: FtpsRequired,
     pub ftps_required_data_chan: FtpsRequired,
     pub ftps_session_reuse: FtpsSessionReuse,
+    pub ftps_negotiation: FtpsNegotiation,
     pub site_md5: SiteMd5,
     pub site_handlers: Arc<HashMap<String, SiteCommand<Storage, User>>>,
     pub data_listener: Arc<dyn DataListener>,
@@ -68,6 +69,7 @@ where
             ftps_required_control_chan: server.ftps_required_control_chan,
             ftps_required_data_chan: server.ftps_required_data_chan,
             ftps_session_reuse: server.ftps_session_reuse,
+            ftps_negotiation: server.ftps_negotiation,
             site_md5: server.site_md5,
             site_handlers: server.site_handlers.clone(),
             data_listener: server.data_listener.clone(),

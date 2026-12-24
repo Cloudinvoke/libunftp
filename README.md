@@ -33,7 +33,7 @@ Feature highlights:
 * Ability to implement own authentication back-ends
 * Ability to implement own `SITE` commands
   (see [`ServerBuilder::site_command`](https://docs.rs/libunftp/latest/libunftp/struct.ServerBuilder.html#method.site_command))
-* Explicit FTPS (TLS)
+* Explicit and implicit FTPS (TLS)
 * Mutual TLS (Client certificates)
 * TLS session resumption with enforced per-session data-channel reuse (default for FTPS)
 * Prometheus integration (enabled by default, can be disabled)

@@ -24,7 +24,7 @@ use crate::{
             transport::{ControlChannel, ControlStream, accept_tls, downgrade_tls},
         },
         failed_logins::FailedLoginsCache,
-        ftpserver::options::{FtpsRequired, FtpsSessionReuse, PassiveHost, SharedBinder, SiteMd5},
+        ftpserver::options::{FtpsNegotiation, FtpsRequired, FtpsSessionReuse, PassiveHost, SharedBinder, SiteMd5},
         session::{ControlChannelTls, SharedSession},
         shutdown,
         tls::FtpsConfig,
@@ -43,6 +43,12 @@ use tokio::{
     task::JoinHandle,
 };
 use tokio_util::codec::Decoder;
+
+/// Maximum time allowed for the implicit FTPS handshake. A client that waits for a plaintext
+/// greeting stays silent, so without a limit it would hold the connection forever. This is longer
+/// than the limit for data connections: those normally resume a TLS session, while this is a full
+/// handshake, possibly with an embedded device on a slow link.
+const IMPLICIT_TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(60);
 
 enum ControlChannelTransition {
     None,
@@ -69,6 +75,7 @@ where
     pub ftps_required_control_chan: FtpsRequired,
     pub ftps_required_data_chan: FtpsRequired,
     pub ftps_session_reuse: FtpsSessionReuse,
+    pub ftps_negotiation: FtpsNegotiation,
     pub site_md5: SiteMd5,
     pub site_handlers: Arc<HashMap<String, SiteCommand<Storage, User>>>,
     pub data_listener: Arc<dyn DataListener>,
@@ -101,6 +108,7 @@ where
         ftps_required_control_chan,
         ftps_required_data_chan,
         ftps_session_reuse,
+        ftps_negotiation,
         collect_metrics,
         idle_session_timeout,
         logger,
@@ -190,14 +198,57 @@ where
         next: event_chain,
     };
 
+    let greeting = Reply::new(ReplyCode::ServiceReady, config.greeting);
     let codec = FtpCodec::new();
-    let cmd_and_reply_stream: ControlChannel = codec.framed(ControlStream::plain(tcp_stream));
-    let (mut reply_sink, mut command_source) = cmd_and_reply_stream.split();
+    let mut control_channel: ControlChannel = codec.framed(ControlStream::plain(tcp_stream));
 
-    reply_sink.send(Reply::new(ReplyCode::ServiceReady, config.greeting)).await?;
-    reply_sink.flush().await?;
+    if ftps_negotiation == FtpsNegotiation::Explicit {
+        control_channel.send(greeting.clone()).await?;
+    }
 
     let jh = tokio::spawn(async move {
+        if ftps_negotiation == FtpsNegotiation::Implicit {
+            // The listeners await `spawn` in their accept loops, so the handshake must run in this
+            // task: there, one slow or silent client would keep all others from connecting.
+            let limit = idle_session_timeout.min(IMPLICIT_TLS_HANDSHAKE_TIMEOUT);
+            let accepted = tokio::select! {
+                accepted = tokio::time::timeout(limit, accept_tls(control_channel, &ftps_config)) => {
+                    accepted.unwrap_or_else(|_| Err(std::io::Error::other(format!("not completed within {limit:?}"))))
+                }
+                _ = shutdown.listen() => {
+                    slog::info!(logger, "Closing control connection during the implicit TLS handshake because of shutdown signal");
+                    return;
+                }
+            };
+            // On failure, close without a reply. The client did not negotiate TLS, so a reply would
+            // go out in plaintext on a port that promises TLS.
+            let (io, cert_chain) = match accepted {
+                Ok(accepted) => accepted,
+                Err(err) => {
+                    slog::warn!(logger, "Closing control channel. Implicit TLS handshake failed: {}", err);
+                    return;
+                }
+            };
+            {
+                // RFC 4217 does not define implicit FTPS. MS-FTPS does: act as if the client had
+                // sent AUTH TLS, PBSZ 0 and PROT P. Not every server protects data connections from
+                // the start (vsftpd does not), but a client may count on it and not send PROT P,
+                // and the other choice would send its data in the clear. Clients that send PROT
+                // are not affected by the initial value.
+                // https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-ftps/ae1c1884-832f-4613-8816-d0cc0032ac43
+                let mut session = shared_session.lock().await;
+                session.cmd_tls = ControlChannelTls::Active;
+                session.data_tls = true;
+                session.cert_chain = cert_chain;
+            }
+            control_channel = FtpCodec::new().framed(io);
+            if let Err(err) = control_channel.send(greeting).await {
+                slog::warn!(logger, "Closing control channel. Could not send the greeting: {}", err);
+                return;
+            }
+        }
+        let (mut reply_sink, mut command_source) = control_channel.split();
+
         // The control channel event loop
         slog::info!(logger, "Starting control loop");
         loop {
