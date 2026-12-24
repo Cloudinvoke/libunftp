@@ -24,7 +24,7 @@ mod cap_fs;
 
 use async_trait::async_trait;
 use cfg_if::cfg_if;
-use futures::{future::TryFutureExt, stream::TryStreamExt};
+use futures::stream::TryStreamExt;
 use lazy_static::lazy_static;
 use std::{
     fmt::Debug,
@@ -137,20 +137,27 @@ impl<User: UserDetail> StorageBackend<User> for Filesystem {
         let fis: Vec<Fileinfo<std::path::PathBuf, Self::Metadata>> = cap_fs::read_dir(self.root_fd.clone(), path)
             .and_then(|dirent| {
                 let entry_path: PathBuf = dirent.file_name().into();
-                let fullpath = path.join(entry_path.clone());
-                cap_fs::symlink_metadata(self.root_fd.clone(), fullpath.clone()).map_ok(move |meta| {
+                let fullpath = path.join(&entry_path);
+                let root = self.root_fd.clone();
+                async move {
+                    let meta = match cap_fs::symlink_metadata(root.clone(), &fullpath).await {
+                        // The entry was removed or renamed after the directory was read. That must not fail
+                        // the whole listing for a client that lists a directory while others work in it.
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                        meta => meta?,
+                    };
                     let target = if meta.is_symlink() {
-                        self.root_fd
-                            .read_link_contents(&fullpath)
+                        root.read_link_contents(&fullpath)
                             .map_err(|e| Error::new(ErrorKind::PermanentFileNotAvailable, e))
                             .ok()
                     } else {
                         None
                     };
                     let metadata = Meta { inner: meta, target };
-                    Fileinfo { path: entry_path, metadata }
-                })
+                    Ok(Some(Fileinfo { path: entry_path, metadata }))
+                }
             })
+            .try_filter_map(|entry| std::future::ready(Ok(entry)))
             .try_collect::<Vec<_>>()
             .await?;
 
