@@ -46,6 +46,7 @@
 
 // FIXME: error mapping from GCS/hyper is minimalistic, mostly PermanentError. Do proper mapping and better reporting (temporary failures too!)
 
+mod backoff;
 mod gcs_client;
 pub mod object_metadata;
 pub mod options;
