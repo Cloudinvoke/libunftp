@@ -7,7 +7,7 @@ use async_ftp::FtpStream;
 use libunftp::ServerBuilder;
 use pretty_assertions::assert_eq;
 use std::path::PathBuf;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use unftp_core::{
     auth::DefaultUser,
@@ -44,7 +44,10 @@ async fn serve_listing(stream: TcpStream) {
     let parameter = |name: &str| query.split('&').find_map(|p| p.strip_prefix(name)?.strip_prefix('=').map(str::to_string));
     let prefix = parameter("prefix").unwrap_or_default().replace("%2F", "/").replace("%5F", "_");
 
-    let body = if prefix == "root/paged/" && parameter("pageToken").is_none() {
+    let body = if prefix == "root/empty-arrays/" {
+        // fake-gcs-server represents a missing directory with empty arrays rather than omitted fields.
+        r#"{"items":[],"prefixes":[]}"#.to_string()
+    } else if prefix == "root/paged/" && parameter("pageToken").is_none() {
         // GCS may return a page without any results before the last one.
         r#"{"nextPageToken":"next"}"#.to_string()
     } else {
@@ -82,7 +85,7 @@ async fn count(storage: &CloudStorage, path: &str) -> Result<usize, ErrorKind> {
 async fn missing_directory_cannot_be_listed() {
     let storage = gcs("/root").await;
     // The first one is the start of the name of a file, which must not match (#62).
-    for path in ["/t", "/test_thingy", "/missing", "/virtual/missing"] {
+    for path in ["/t", "/test_thingy", "/missing", "/virtual/missing", "/empty-arrays"] {
         assert_eq!(count(&storage, path).await, Err(ErrorKind::PermanentDirectoryNotAvailable), "{path}");
     }
 }
@@ -116,4 +119,54 @@ async fn ftp_client_gets_an_error_for_a_missing_directory() {
         assert!(error.contains("550 Directory not found"), "{error}");
     }
     assert_eq!(ftp_stream.list(Some("virtual")).await.unwrap().len(), 1);
+}
+
+/// MLSD has a separate data-channel executor, so LIST/NLST alone cannot protect its error mapping.
+#[tokio::test(flavor = "current_thread")]
+async fn mlsd_rejects_missing_directory_and_recovers() {
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        let storage = gcs("/root").await;
+        let server = ServerBuilder::new(Box::new(move || storage.clone())).build().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(server.listen_with_listener(listener));
+        // async_ftp has no MLSD API; use the wire protocol to check both replies and data bytes.
+        let mut control = BufReader::new(TcpStream::connect(addr).await.unwrap());
+        read_reply(&mut control, "220 ").await;
+        for (command, code) in [("USER anonymous", "331 "), ("PASS anonymous", "230 ")] {
+            control.get_mut().write_all(format!("{command}\r\n").as_bytes()).await.unwrap();
+            read_reply(&mut control, code).await;
+        }
+        for (path, expected) in [
+            ("missing", "550 Directory not found\r\n"),
+            ("empty-arrays", "550 Directory not found\r\n"),
+            ("virtual", "226 "),
+        ] {
+            control.get_mut().write_all(b"EPSV\r\n").await.unwrap();
+            let passive = read_reply(&mut control, "229 ").await;
+            let port: u16 = passive.split('|').nth(3).unwrap().parse().unwrap();
+            let mut data = TcpStream::connect((addr.ip(), port)).await.unwrap();
+            control.get_mut().write_all(format!("MLSD {path}\r\n").as_bytes()).await.unwrap();
+            read_reply(&mut control, "150 ").await;
+            let mut listing = String::new();
+            data.read_to_string(&mut listing).await.unwrap();
+            read_reply(&mut control, expected).await;
+            if path == "virtual" {
+                assert_eq!(listing.lines().count(), 1);
+                assert!(listing.contains("type=file;"), "{listing}");
+                assert!(listing.ends_with(" file\r\n"), "{listing}");
+            } else {
+                assert!(listing.is_empty(), "{listing}");
+            }
+        }
+    })
+    .await
+    .expect("MLSD exchange timed out");
+}
+
+async fn read_reply(control: &mut BufReader<TcpStream>, expected: &str) -> String {
+    let mut reply = String::new();
+    control.read_line(&mut reply).await.unwrap();
+    assert!(reply.starts_with(expected), "expected {expected:?}, got {reply:?}");
+    reply
 }
