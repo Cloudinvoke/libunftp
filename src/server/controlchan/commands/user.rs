@@ -244,6 +244,7 @@ mod tests {
                 passive_ports: 0..=0,
                 passive_host: Default::default(),
                 tx_control_chan: tx,
+                tx_follow_up_reply: mpsc::channel(1).0,
                 local_addr: "127.0.0.1:8080".parse().unwrap(),
                 storage_features: 0,
                 tx_prebound_loop: None,

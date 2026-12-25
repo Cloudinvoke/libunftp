@@ -17,6 +17,7 @@ use std::{
     sync::Arc,
 };
 use tokio::sync::mpsc::{Receiver, Sender};
+use tokio::task::JoinHandle;
 use unftp_core::auth::UserDetail;
 use unftp_core::storage::{Metadata, StorageBackend};
 
@@ -113,6 +114,9 @@ where
     pub data_abort_tx: Option<Sender<()>>,
     // The data loop listens to this so it can know when to exit.
     pub data_abort_rx: Option<Receiver<()>>,
+    // The task that listens on the passive port in legacy listener mode. Kept so that the port can be
+    // closed as soon as the client asks for another data connection, sends ABOR or leaves.
+    pub passive_listener: Option<JoinHandle<()>>,
     // This may not be needed here...
     pub control_msg_tx: Option<Sender<ControlChanMsg>>,
     // The socket address of the client on the control channel
@@ -169,6 +173,7 @@ where
             data_cmd_rx: None,
             data_abort_tx: None,
             data_abort_rx: None,
+            passive_listener: None,
             control_msg_tx: None,
             source,
             control_connection: None,
@@ -229,6 +234,30 @@ where
         self.control_connection.map_or(self.source, |pair| pair.source)
     }
 
+    // Gives up the data connection that the client asked for but has not opened yet, if any: closes
+    // the passive port and makes the next transfer command fail with 425. A data connection that is
+    // already open is left alone, with or without a transfer on it.
+    //
+    // Returns true if a transfer command was waiting for the connection. It has had its 150 reply, so
+    // the caller must see to it that the client gets a completion reply too.
+    pub(crate) async fn cancel_awaited_data_connection(&mut self) -> bool {
+        if let Some(listener) = self.passive_listener.take() {
+            listener.abort();
+            // Wait until the port is really closed, because the next one may have to be the same. This
+            // is quick, and safe with the session locked: an aborted task never gets to run again, not
+            // even if it was waiting for the lock. So it can't take over the channels of its successor.
+            let _ = listener.await;
+        }
+        // The data loop takes this receiver as soon as the client connects.
+        if self.data_cmd_rx.take().is_none() {
+            return false;
+        }
+        self.data_abort_tx = None;
+        self.data_abort_rx = None;
+        // A transfer command takes the sender when it gets its 150 reply.
+        self.data_cmd_tx.take().is_none()
+    }
+
     pub fn failed_logins(mut self, failed_logins: Option<Arc<FailedLoginsCache>>) -> Self {
         self.failed_logins = failed_logins;
         self
@@ -242,6 +271,10 @@ where
     User: UserDetail,
 {
     fn drop(&mut self) {
+        // The control connection is gone, so nothing can use the passive port anymore.
+        if let Some(listener) = self.passive_listener.take() {
+            listener.abort();
+        }
         if self.collect_metrics {
             // Decrease the sessions metrics gauge when the session goes out of scope.
             metrics::dec_session();

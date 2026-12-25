@@ -9,7 +9,7 @@
 use crate::{
     auth::UserDetail,
     server::{
-        chancomms::{PassiveCommand, SwitchboardSender},
+        chancomms::PassiveCommand,
         controlchan::{
             Reply, ReplyCode,
             error::ControlChanError,
@@ -61,11 +61,7 @@ where
 {
     #[tracing_attributes::instrument]
     async fn handle(&self, args: CommandContext<Storage, User>) -> Result<Reply, ControlChanError> {
-        let sender: Option<SwitchboardSender<Storage, User>> = args.tx_prebound_loop.clone();
-        match sender {
-            Some(tx) => passive_common::handle_delegated_mode(args, tx, PassiveCommand::Pasv).await,
-            None => passive_common::handle_legacy_mode(self, args).await,
-        }
+        passive_common::handle(self, args, PassiveCommand::Pasv).await
     }
 }
 

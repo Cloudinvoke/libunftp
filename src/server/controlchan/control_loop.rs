@@ -133,6 +133,7 @@ where
     let tls_configured = matches!(ftps_config, FtpsConfig::On { .. });
     let storage_features = storage.supported_features();
     let (control_msg_tx, mut control_msg_rx): (Sender<ControlChanMsg>, Receiver<ControlChanMsg>) = channel(1);
+    let (follow_up_reply_tx, mut follow_up_reply_rx): (Sender<Reply>, Receiver<Reply>) = channel(1);
     let local_addr = tcp_stream.local_addr()?;
     let mut session: Session<Storage, User> = Session::new(Arc::new(storage), tcp_stream.peer_addr()?)
         .ftps(ftps_config.clone())
@@ -157,6 +158,7 @@ where
         passive_ports,
         passive_host,
         tx_control_chan: control_msg_tx,
+        tx_follow_up_reply: follow_up_reply_tx,
         local_addr,
         storage_features,
         tx_proxy_loop: switchboard_msg_tx.clone(),
@@ -336,7 +338,19 @@ where
                             } else {
                                 ControlChannelTransition::None
                             };
-                            reply_sink.send(reply).await.map(|()| transition)
+                            let mut sent = reply_sink.send(reply).await;
+                            // Some commands have a second reply. It must go out here: a client may have
+                            // sent its next command already, and the select above could take that one
+                            // first. It passes through the event chain to be logged and counted too.
+                            while sent.is_ok()
+                                && let Ok(reply) = follow_up_reply_rx.try_recv()
+                            {
+                                sent = match event_chain.handle(Event::InternalMsg(ControlChanMsg::CommandChannelReply(reply))).await {
+                                    Ok(reply) => reply_sink.send(reply).await,
+                                    Err(e) => Err(e),
+                                };
+                            }
+                            sent.map(|()| transition)
                         }
                     };
 
@@ -455,6 +469,7 @@ where
     passive_ports: RangeInclusive<u16>,
     passive_host: PassiveHost,
     tx_control_chan: Sender<ControlChanMsg>,
+    tx_follow_up_reply: Sender<Reply>,
     local_addr: SocketAddr,
     storage_features: u32,
     tx_proxy_loop: Option<SwitchboardSender<Storage, User>>,
@@ -540,6 +555,7 @@ where
             passive_ports: self.passive_ports.clone(),
             passive_host: self.passive_host.clone(),
             tx_control_chan: self.tx_control_chan.clone(),
+            tx_follow_up_reply: self.tx_follow_up_reply.clone(),
             local_addr: self.local_addr,
             storage_features: self.storage_features,
             tx_prebound_loop: self.tx_proxy_loop.clone(),
