@@ -166,3 +166,24 @@ fn rejects_invalid_configuration_at_build_time() {
         Err(ZeroResponseLimit)
     ));
 }
+
+#[tokio::test]
+async fn the_principal_has_the_name_that_the_client_sent() {
+    use unftp_core::auth::{Authenticator, Credentials};
+
+    let body = r#"{"status":"success"}"#;
+    let url = endpoint(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len())).await;
+    let authenticator = unftp_auth_rest::Builder::new()
+        .with_username_placeholder("{USER}".to_string())
+        .with_url(url)
+        .with_method(hyper::Method::GET)
+        .with_body(r#"{"username":"{USER}"}"#.to_string())
+        .with_selector("/status".to_string())
+        .with_regex("success".to_string())
+        .build()
+        .unwrap();
+    // In the request body these characters are escaped.
+    let username = r#"dom\al"ice"#;
+    let principal = authenticator.authenticate(username, &Credentials::from("secret")).await.unwrap();
+    assert_eq!(principal.username, username);
+}

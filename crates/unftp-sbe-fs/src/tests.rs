@@ -374,3 +374,37 @@ fn fs_md5() {
 
     assert_eq!("ced0b2edc3ec36e8d914320cb0268359", my_md5);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn list_leaves_out_entries_that_vanish_meanwhile() {
+    let root = tempfile::TempDir::new().unwrap();
+    for i in 0..200 {
+        std::fs::write(root.path().join(format!("stays-{i}")), "").unwrap();
+    }
+    let fs = Filesystem::new(root.path()).unwrap();
+    let path = root.path().join("comes-and-goes");
+    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let busy = std::thread::spawn({
+        let done = done.clone();
+        move || {
+            while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                std::fs::write(&path, "").unwrap();
+                std::fs::remove_file(&path).unwrap();
+            }
+        }
+    });
+    let mut listings = Vec::new();
+    for _ in 0..200 {
+        listings.push(fs.list(&DefaultUser {}, "/").await);
+    }
+    done.store(true, std::sync::atomic::Ordering::Relaxed);
+    busy.join().unwrap();
+    for listing in listings {
+        let stays = listing
+            .unwrap()
+            .iter()
+            .filter(|entry| entry.path.to_string_lossy().starts_with("stays-"))
+            .count();
+        assert_eq!(stays, 200);
+    }
+}

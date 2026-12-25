@@ -133,7 +133,7 @@ where
     let tls_configured = matches!(ftps_config, FtpsConfig::On { .. });
     let storage_features = storage.supported_features();
     let (control_msg_tx, mut control_msg_rx): (Sender<ControlChanMsg>, Receiver<ControlChanMsg>) = channel(1);
-    let (follow_up_reply_tx, mut follow_up_reply_rx): (Sender<Reply>, Receiver<Reply>) = channel(1);
+    let (follow_up_tx, mut follow_up_rx): (Sender<ControlChanMsg>, Receiver<ControlChanMsg>) = channel(1);
     let local_addr = tcp_stream.local_addr()?;
     let mut session: Session<Storage, User> = Session::new(Arc::new(storage), tcp_stream.peer_addr()?)
         .ftps(ftps_config.clone())
@@ -158,7 +158,7 @@ where
         passive_ports,
         passive_host,
         tx_control_chan: control_msg_tx,
-        tx_follow_up_reply: follow_up_reply_tx,
+        tx_follow_up: follow_up_tx,
         local_addr,
         storage_features,
         tx_proxy_loop: switchboard_msg_tx.clone(),
@@ -258,13 +258,22 @@ where
 
         // The control channel event loop
         slog::info!(logger, "Starting control loop");
+        // Whether a password is being checked, which happens in another task. The next command waits for the
+        // outcome: a client that sends commands ahead expects them to run in order, as RFC 959 says
+        // (https://www.rfc-editor.org/rfc/rfc959#section-5.4), and would be refused as not logged in.
+        // Checking in the loop itself would keep it from handling the idle timeout and a shutdown.
+        let mut checking_password = false;
         loop {
-            let incoming = {
+            let incoming = if let Ok(msg) = follow_up_rx.try_recv() {
+                // The last command isn't finished. This goes first: a client may have sent its next command
+                // already, and the select below could take that one before the reply that this leads to.
+                Some(Ok(Event::InternalMsg(msg)))
+            } else {
                 #[allow(unused_assignments)]
                 let mut incoming = None;
                 let mut timeout_delay = Box::pin(tokio::time::sleep(idle_session_timeout));
                 tokio::select! {
-                    cmd = command_source.next() => {
+                    cmd = command_source.next(), if !checking_password => {
                         match cmd {
                             Some(cmd_result) => incoming = Some(cmd_result.flatten().map(Event::Command)),
                             None => {
@@ -296,7 +305,10 @@ where
                 Some(Ok(Event::InternalMsg(ControlChanMsg::ExitControlLoop))) => {
                     let _ = event_chain.handle(Event::InternalMsg(ControlChanMsg::ExitControlLoop)).await;
                     if let Some(tx) = switchboard_msg_tx
-                        && let Err(err) = tx.send(SwitchboardMessage::CloseDataPortCommand(shared_session.clone())).await
+                        // During a transfer the session is locked, and has no port left to give up: the entry
+                        // for it ended when the data connection arrived.
+                        && let Some(data_port) = shared_session.try_lock().ok().and_then(|mut session| session.switchboard_active_datachan.take())
+                        && let Err(err) = tx.send(SwitchboardMessage::CloseDataPortCommand(shared_session.clone(), data_port)).await
                     {
                         slog::warn!(logger, "Could not send CloseDataPortCommand to channel: {}", err);
                         return;
@@ -312,10 +324,16 @@ where
 
                     let auth_tls = matches!(event, Event::Command(Command::Auth { protocol: AuthParam::Tls }));
                     let clear_cmd_chan = matches!(event, Event::Command(Command::Ccc));
+                    let pass = matches!(event, Event::Command(Command::Pass { .. }));
+                    if matches!(event, Event::InternalMsg(ControlChanMsg::AuthSuccess { .. } | ControlChanMsg::AuthFailed)) {
+                        checking_password = false;
+                    }
 
                     let handle_result = match event_chain.handle(event).await {
                         Err(e) => Err(e),
                         Ok(reply) => {
+                            // PASS has no reply of its own only if the check has started.
+                            checking_password |= pass && matches!(reply, Reply::None);
                             let transition = if auth_tls
                                 && matches!(
                                     reply,
@@ -338,19 +356,7 @@ where
                             } else {
                                 ControlChannelTransition::None
                             };
-                            let mut sent = reply_sink.send(reply).await;
-                            // Some commands have a second reply. It must go out here: a client may have
-                            // sent its next command already, and the select above could take that one
-                            // first. It passes through the event chain to be logged and counted too.
-                            while sent.is_ok()
-                                && let Ok(reply) = follow_up_reply_rx.try_recv()
-                            {
-                                sent = match event_chain.handle(Event::InternalMsg(ControlChanMsg::CommandChannelReply(reply))).await {
-                                    Ok(reply) => reply_sink.send(reply).await,
-                                    Err(e) => Err(e),
-                                };
-                            }
-                            sent.map(|()| transition)
+                            reply_sink.send(reply).await.map(|()| transition)
                         }
                     };
 
@@ -469,7 +475,7 @@ where
     passive_ports: RangeInclusive<u16>,
     passive_host: PassiveHost,
     tx_control_chan: Sender<ControlChanMsg>,
-    tx_follow_up_reply: Sender<Reply>,
+    tx_follow_up: Sender<ControlChanMsg>,
     local_addr: SocketAddr,
     storage_features: u32,
     tx_proxy_loop: Option<SwitchboardSender<Storage, User>>,
@@ -517,10 +523,13 @@ where
             MkDirSuccess { path } => Ok(Reply::new(ReplyCode::DirCreated, commands::quoted_pathname(&path))),
             MkdirFail => Ok(Reply::new(ReplyCode::FileError, "Failed to create directory")),
             RenameSuccess { .. } => Ok(Reply::new(ReplyCode::FileActionOkay, "Renamed")),
-            AuthSuccess { .. } => {
+            AuthSuccess { via_cert, .. } => {
                 let mut session = self.session.lock().await;
                 session.state = WaitCmd;
-                Ok(Reply::new(ReplyCode::UserLoggedIn, "User logged in, proceed"))
+                Ok(match via_cert {
+                    true => Reply::new(ReplyCode::UserLoggedInViaCert, "User logged in"),
+                    false => Reply::new(ReplyCode::UserLoggedIn, "User logged in, proceed"),
+                })
             }
             AuthFailed => {
                 let mut session = self.session.lock().await;
@@ -555,7 +564,7 @@ where
             passive_ports: self.passive_ports.clone(),
             passive_host: self.passive_host.clone(),
             tx_control_chan: self.tx_control_chan.clone(),
-            tx_follow_up_reply: self.tx_follow_up_reply.clone(),
+            tx_follow_up: self.tx_follow_up.clone(),
             local_addr: self.local_addr,
             storage_features: self.storage_features,
             tx_prebound_loop: self.tx_proxy_loop.clone(),

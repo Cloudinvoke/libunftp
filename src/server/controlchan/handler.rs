@@ -3,7 +3,11 @@ use crate::{
     server::{
         ControlChanMsg,
         chancomms::SwitchboardSender,
-        controlchan::{Reply, command::Command, error::ControlChanError},
+        controlchan::{
+            Reply,
+            command::Command,
+            error::{ControlChanError, ControlChanErrorKind},
+        },
         ftpserver::options::{PassiveHost, SiteCommandHandler, SiteCommandHelp, SiteMd5},
         session::SharedSession,
     },
@@ -51,15 +55,26 @@ where
     pub passive_ports: RangeInclusive<u16>,
     pub passive_host: PassiveHost,
     pub tx_control_chan: Sender<ControlChanMsg>,
-    /// Takes a second reply for a command that has two. The control loop sends it right after the reply
-    /// that the handler returns, and before it reads the next command. `tx_control_chan` can't promise
-    /// that, because the control loop may read the next command before it reads that channel. There is
-    /// room for one reply, and it must be queued before the handler returns.
-    pub tx_follow_up_reply: Sender<Reply>,
+    /// Takes the message that finishes the command, for a handler that has it before it returns. The
+    /// control loop handles it right after it sent the reply that the handler returns, and before it
+    /// reads the next command. Use [`follow_up`] to send it.
+    pub tx_follow_up: Sender<ControlChanMsg>,
     pub local_addr: std::net::SocketAddr,
     pub storage_features: u32,
     pub tx_prebound_loop: Option<SwitchboardSender<Storage, User>>,
     pub logger: slog::Logger,
     pub sitemd5: SiteMd5,
     pub site_handlers: Arc<HashMap<String, SiteCommand<Storage, User>>>,
+}
+
+/// Queues the message that finishes the command. There is room for one, and the control loop always
+/// takes it before it calls the next handler, so this never has to wait.
+///
+/// A handler must not wait for room in `tx_control_chan` instead. The control loop is what empties
+/// that queue, and it can't while it runs the handler. If another task filled the queue in the
+/// meantime, for example with the outcome of a login or a transfer, neither would ever continue. The
+/// control loop could also read the client's next command before it reads that queue, and then the
+/// replies would be out of order.
+pub(crate) fn follow_up(tx: &Sender<ControlChanMsg>, msg: ControlChanMsg) -> Result<(), ControlChanError> {
+    tx.try_send(msg).map_err(|_| ControlChanErrorKind::InternalServerError.into())
 }

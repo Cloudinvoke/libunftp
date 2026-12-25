@@ -35,9 +35,18 @@
 //! }
 //! ```
 //!
+//! # Permissions
+//!
+//! The account that libunftp authenticates with needs access to the objects in the bucket. The
+//! `roles/storage.objectUser` role covers all supported FTP commands. When using a custom role, note
+//! that renaming a file requires `storage.objects.get` (the server looks the file up first),
+//! `storage.objects.create` and either `storage.objects.move` or `storage.objects.delete`. Replacing
+//! an existing file always requires `storage.objects.delete`.
+//!
 
 // FIXME: error mapping from GCS/hyper is minimalistic, mostly PermanentError. Do proper mapping and better reporting (temporary failures too!)
 
+mod backoff;
 mod gcs_client;
 pub mod object_metadata;
 pub mod options;
@@ -132,11 +141,20 @@ impl<User: UserDetail> StorageBackend<User> for CloudStorage {
         let mut next_token: Option<String>;
 
         next_token = resp.next_token();
+        let mut dir_exists = resp.dir_exists();
         let mut dirlist = resp.list()?;
         while let Some(token) = next_token {
             resp = self.gcs.list(&path_buf, Some(token)).await?;
             next_token = resp.next_token();
+            dir_exists |= resp.dir_exists();
             dirlist.extend(resp.list()?);
+        }
+
+        // GCS has no directories, so it answers a listing of a missing one like that of an empty one:
+        // without an error. They differ in that an empty directory still has its own object. The root
+        // needs no object, because it always exists.
+        if !dir_exists && !GcsClient::path_is_root(&path_buf) {
+            return Err(Error::from(ErrorKind::PermanentDirectoryNotAvailable));
         }
         Ok(dirlist)
     }
@@ -157,11 +175,16 @@ impl<User: UserDetail> StorageBackend<User> for CloudStorage {
         self.gcs.get(path, start_pos).await
     }
 
-    async fn put<P, B>(&self, _user: &User, reader: B, path: P, _start_pos: u64) -> Result<u64, Error>
+    async fn put<P, B>(&self, _user: &User, reader: B, path: P, start_pos: u64) -> Result<u64, Error>
     where
         P: AsRef<Path> + Send + Debug,
         B: tokio::io::AsyncRead + Send + Sync + Unpin + 'static,
     {
+        // An upload always replaces the whole object. Without this check, APPE and a resumed STOR would
+        // report success and leave only the new part, without the data that was there before.
+        if start_pos > 0 {
+            return Err(ErrorKind::CommandNotImplemented.into());
+        }
         let item = self.gcs.upload(path, reader).await?;
 
         Ok(item.to_metadata()?.len())
@@ -180,10 +203,15 @@ impl<User: UserDetail> StorageBackend<User> for CloudStorage {
         self.gcs.mkd(path).await
     }
 
+    /// Atomically renames a file, replacing an existing file at `to`.
+    ///
+    /// Directories cannot be renamed: they are merely a shared prefix of object names, so GCS has
+    /// no atomic operation for them in a bucket without hierarchical namespace.
+    ///
+    /// See the [crate documentation](crate#permissions) for the IAM permissions that this needs.
     #[tracing_attributes::instrument]
-    async fn rename<P: AsRef<Path> + Send + Debug>(&self, _user: &User, _from: P, _to: P) -> Result<(), Error> {
-        // TODO: implement this
-        Err(Error::from(ErrorKind::CommandNotImplemented))
+    async fn rename<P: AsRef<Path> + Send + Debug>(&self, _user: &User, from: P, to: P) -> Result<(), Error> {
+        self.gcs.move_object(from, to).await
     }
 
     #[tracing_attributes::instrument]

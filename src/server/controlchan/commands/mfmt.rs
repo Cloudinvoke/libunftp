@@ -9,7 +9,7 @@ use crate::{
         controlchan::{
             Reply, ReplyCode,
             error::ControlChanError,
-            handler::{CommandContext, CommandHandler},
+            handler::{CommandContext, CommandHandler, follow_up},
         },
     },
     storage::{FEATURE_MFMT, StorageBackend},
@@ -69,34 +69,25 @@ where
             return Ok(Reply::new(ReplyCode::ParameterSyntaxError, "Modification time is out of range"));
         };
 
-        let session = args.session.lock().await;
-        let user = session.user.clone();
-        let storage = Arc::clone(&session.storage);
-        let path = session.cwd.join(&self.path);
-        let file = self.path.clone();
-        let tx = args.tx_control_chan.clone();
-        let logger = args.logger;
-
-        tokio::spawn(async move {
-            let message = match storage.set_modified((*user).as_ref().unwrap(), &path, modified).await {
-                // draft-somers-ftp-mfxx-04 section 3.1: the reply carries the time actually stored,
-                // which can differ from the requested one.
-                Ok(stored) => ControlChanMsg::CommandChannelReply(match format_time(stored) {
-                    Some(stored) => Reply::new(ReplyCode::FileStatus, format!("Modify={stored}; {}", file.display())),
-                    None => {
-                        slog::warn!(logger, "MFMT: The modification time stored for {:?} is out of range", path);
-                        Reply::new(ReplyCode::LocalError, "Modification time was set but is out of range")
-                    }
-                }),
-                Err(err) => {
-                    slog::warn!(logger, "MFMT: Failed to set the modification time of {:?}: {}", path, err);
-                    ControlChanMsg::StorageError(err)
+        let (user, storage, path) = {
+            let session = args.session.lock().await;
+            (session.user.clone(), Arc::clone(&session.storage), session.cwd.join(&self.path))
+        };
+        match storage.set_modified((*user).as_ref().unwrap(), &path, modified).await {
+            // draft-somers-ftp-mfxx-04 section 3.1: the reply carries the time actually stored,
+            // which can differ from the requested one.
+            Ok(stored) => Ok(match format_time(stored) {
+                Some(stored) => Reply::new(ReplyCode::FileStatus, format!("Modify={stored}; {}", self.path.display())),
+                None => {
+                    slog::warn!(args.logger, "MFMT: The modification time stored for {:?} is out of range", path);
+                    Reply::new(ReplyCode::LocalError, "Modification time was set but is out of range")
                 }
-            };
-            if let Err(err) = tx.send(message).await {
-                slog::warn!(logger, "MFMT: Could not send internal message to notify of the result: {}", err);
+            }),
+            Err(err) => {
+                slog::warn!(args.logger, "MFMT: Failed to set the modification time of {:?}: {}", path, err);
+                follow_up(&args.tx_follow_up, ControlChanMsg::StorageError(err))?;
+                Ok(Reply::none())
             }
-        });
-        Ok(Reply::none())
+        }
     }
 }

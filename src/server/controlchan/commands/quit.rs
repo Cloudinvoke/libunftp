@@ -19,13 +19,12 @@ use crate::{
         controlchan::{
             Reply, ReplyCode,
             error::ControlChanError,
-            handler::{CommandContext, CommandHandler},
+            handler::{CommandContext, CommandHandler, follow_up},
         },
     },
     storage::{Metadata, StorageBackend},
 };
 use async_trait::async_trait;
-use tokio::sync::mpsc::Sender;
 
 #[derive(Debug)]
 pub struct Quit;
@@ -39,13 +38,9 @@ where
 {
     #[tracing_attributes::instrument]
     async fn handle(&self, args: CommandContext<Storage, User>) -> Result<Reply, ControlChanError> {
-        let tx: Sender<ControlChanMsg> = args.tx_control_chan.clone();
-        let logger = args.logger;
         // Let the control loop know it can exit.
-        if let Err(send_res) = tx.send(ControlChanMsg::ExitControlLoop).await {
-            slog::warn!(logger, "could not send internal message: QUIT. {}", send_res);
-        }
-        slog::info!(logger, "QUIT: User logged out");
+        follow_up(&args.tx_follow_up, ControlChanMsg::ExitControlLoop)?;
+        slog::info!(args.logger, "QUIT: User logged out");
         Ok(Reply::new(ReplyCode::ClosingControlConnection, "Bye!"))
     }
 }

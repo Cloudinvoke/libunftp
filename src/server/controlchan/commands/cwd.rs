@@ -14,13 +14,16 @@ use crate::{
         controlchan::{
             Reply,
             error::ControlChanError,
-            handler::{CommandContext, CommandHandler},
+            handler::{CommandContext, CommandHandler, follow_up},
         },
     },
     storage::{Metadata, StorageBackend},
 };
 use async_trait::async_trait;
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::{Component, Path, PathBuf},
+    sync::Arc,
+};
 
 #[derive(Debug)]
 pub struct Cwd {
@@ -44,28 +47,38 @@ where
     async fn handle(&self, args: CommandContext<Storage, User>) -> Result<Reply, ControlChanError> {
         let mut session = args.session.lock().await;
         let storage = Arc::clone(&session.storage);
-        let path = session.cwd.join(self.path.clone());
-        let tx_success = args.tx_control_chan.clone();
-        let tx_fail = args.tx_control_chan.clone();
-        let logger = args.logger;
+        let path = normalize(&session.cwd.join(&self.path));
 
         match storage.cwd((*session.user).as_ref().unwrap(), path.clone()).await {
             Err(err) => {
-                slog::warn!(logger, "CWD: Failed to change directory {:?}: {} ", path, err);
-                let r = tx_fail.send(ControlChanMsg::StorageError(err)).await;
-                if let Err(e) = r {
-                    slog::warn!(logger, "CWD: Could not send internal message to notify of CWD error: {}", e);
-                }
+                slog::warn!(args.logger, "CWD: Failed to change directory {:?}: {} ", path, err);
+                follow_up(&args.tx_follow_up, ControlChanMsg::StorageError(err))?;
             }
             _ => {
-                let r = tx_success.send(ControlChanMsg::CwdSuccess).await;
-                session.cwd.push(path);
-                if let Err(e) = r {
-                    slog::warn!(logger, "CWD: Could not send internal message to notify of CWD success: {}", e);
-                }
+                follow_up(&args.tx_follow_up, ControlChanMsg::CwdSuccess)?;
+                session.cwd = path;
             }
         }
 
         Ok(Reply::none())
     }
+}
+
+// Resolves `.` and `..` without looking at the storage. Kept as they are, they would show up in the
+// reply to PWD, and CDUP would take them for directory names: after `CWD a` and `CWD ..` it would go
+// back into `a`. As on most servers, `..` in the root is the root.
+fn normalize(path: &Path) -> PathBuf {
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                normalized.pop();
+            }
+            // On Windows the component itself would be pushed as `\`.
+            Component::RootDir => normalized.push("/"),
+            other => normalized.push(other),
+        }
+    }
+    normalized
 }

@@ -53,6 +53,7 @@ where
                 let request = DataChanRequest {
                     command: cmd,
                     data_tls: session.data_tls,
+                    cwd: session.cwd.clone(),
                     start_pos: 0,
                 };
                 tokio::spawn(async move {

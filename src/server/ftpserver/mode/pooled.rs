@@ -2,7 +2,7 @@ use crate::ServerError;
 use crate::server::chancomms::{SwitchboardReceiver, SwitchboardSender};
 use crate::server::controlchan;
 use crate::server::ftpserver::error::ListenerError;
-use crate::server::ftpserver::listen_prebound::PreboundListener;
+use crate::server::ftpserver::listen_prebound::{ACCEPT_ERROR_PAUSE, PreboundListener, pause_after_accept_error};
 use crate::server::switchboard::SocketAddrPair;
 use std::net::SocketAddr;
 use tokio::net::{TcpListener, TcpStream};
@@ -41,7 +41,7 @@ fn spawn_data_acceptors(listeners: Vec<TcpListener>, tx: Sender<Result<(TcpStrea
                         }
 
                         // Avoid busy-looping on repeated errors
-                        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                        tokio::time::sleep(ACCEPT_ERROR_PAUSE).await;
                     }
                 }
             }
@@ -75,7 +75,14 @@ where
 
         loop {
             tokio::select! {
-                Ok((tcp_stream, socket_addr)) = self.listener.accept() => {
+                accepted = self.listener.accept() => {
+                    let (tcp_stream, socket_addr) = match accepted {
+                        Ok(accepted) => accepted,
+                        Err(err) => {
+                            pause_after_accept_error(&self.logger, err).await;
+                            continue;
+                        }
+                    };
                     slog::info!(self.logger, "Incoming control connection from {:?}", socket_addr);
                     let params: controlchan::LoopConfig<Storage,User> = (&self.options).into();
                     let destination = tcp_stream.local_addr().unwrap_or(control_addr);

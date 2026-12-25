@@ -13,14 +13,13 @@ use crate::{
         controlchan::{Reply, ReplyCode},
         controlchan::{
             error::ControlChanError,
-            handler::{CommandContext, CommandHandler},
+            handler::{CommandContext, CommandHandler, follow_up},
         },
     },
     storage::{Metadata, StorageBackend},
 };
 use async_trait::async_trait;
 use std::{path::PathBuf, sync::Arc};
-use tokio::sync::mpsc::Sender;
 
 #[derive(Debug)]
 pub struct Size {
@@ -42,44 +41,22 @@ where
 {
     #[tracing_attributes::instrument]
     async fn handle(&self, args: CommandContext<Storage, User>) -> Result<Reply, ControlChanError> {
-        let session = args.session.lock().await;
-        let user = session.user.clone();
-        let storage = Arc::clone(&session.storage);
-        let path = session.cwd.join(self.path.clone());
-        drop(session);
-
-        let tx: Sender<ControlChanMsg> = args.tx_control_chan;
-        let logger = args.logger;
-
-        tokio::spawn(async move {
-            match storage.metadata((*user).as_ref().unwrap(), &path).await {
-                Ok(metadata) => {
-                    if !metadata.is_file() {
-                        if let Err(err) = tx
-                            .send(ControlChanMsg::CommandChannelReply(Reply::new(ReplyCode::FileError, "Not a plain file")))
-                            .await
-                        {
-                            slog::warn!(logger, "SIZE: Could not send internal message to notify of SIZE failure: {}", err);
-                        }
-                        return;
-                    }
-                    let file_len = metadata.len();
-                    slog::info!(logger, "SIZE: Successful size command for file {:?}: (size: {})", &path, file_len);
-                    if let Err(err) = tx
-                        .send(ControlChanMsg::CommandChannelReply(Reply::new(ReplyCode::FileStatus, file_len.to_string())))
-                        .await
-                    {
-                        slog::warn!(logger, "SIZE: Could not send internal message to notify of SIZE success: {}", err);
-                    }
-                }
-                Err(err) => {
-                    slog::warn!(logger, "SIZE: Command failed for file {:?}: {}", &path, err);
-                    if let Err(err) = tx.send(ControlChanMsg::StorageError(err)).await {
-                        slog::warn!(logger, "SIZE: Could not send internal message to notify of SIZE failure: {}", err);
-                    }
-                }
+        let (user, storage, path) = {
+            let session = args.session.lock().await;
+            (session.user.clone(), Arc::clone(&session.storage), session.cwd.join(&self.path))
+        };
+        match storage.metadata((*user).as_ref().unwrap(), &path).await {
+            Ok(metadata) if !metadata.is_file() => Ok(Reply::new(ReplyCode::FileError, "Not a plain file")),
+            Ok(metadata) => {
+                let file_len = metadata.len();
+                slog::info!(args.logger, "SIZE: Successful size command for file {:?}: (size: {})", &path, file_len);
+                Ok(Reply::new(ReplyCode::FileStatus, file_len.to_string()))
             }
-        });
-        Ok(Reply::none())
+            Err(err) => {
+                slog::warn!(args.logger, "SIZE: Command failed for file {:?}: {}", &path, err);
+                follow_up(&args.tx_follow_up, ControlChanMsg::StorageError(err))?;
+                Ok(Reply::none())
+            }
+        }
     }
 }

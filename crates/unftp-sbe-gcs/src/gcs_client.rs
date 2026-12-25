@@ -25,6 +25,7 @@ use unftp_core::storage::{Error, ErrorKind};
 use yup_oauth2::{CustomHyperClientBuilder, ServiceAccountAuthenticator};
 
 use crate::{
+    backoff::Backoff,
     options::AuthMethod,
     response_body::{Item, ResponseBody},
     workload_identity,
@@ -130,7 +131,8 @@ impl GcsClient {
 
         if let Some(token) = next_page_token {
             url_str.push_str("&pageToken=");
-            url_str.push_str(&token);
+            // Tokens are base64, and a plus sign would arrive as a space.
+            url_str.extend(utf8_percent_encode(&token, NON_ALPHANUMERIC));
         }
 
         let real_path = self.real_path(path);
@@ -204,6 +206,39 @@ impl GcsClient {
         ))?;
 
         self.http_delete_raw(uri).await?;
+
+        Ok(())
+    }
+
+    /// Renames one object with the `Objects: move` API. GCS does this atomically, so unlike a copy
+    /// followed by a delete it cannot leave both names, or neither, behind when it fails halfway.
+    ///
+    /// See <https://cloud.google.com/storage/docs/json_api/v1/objects/move>
+    pub async fn move_object<P: AsRef<Path>>(&self, from: P, to: P) -> Result<(), Error> {
+        // The root is not an object. With a bucket root configured its name would resolve to an
+        // object next to that root, so a file moved there would disappear from the FTP user's view.
+        if Self::path_is_root(&from) {
+            return Err(Error::from(ErrorKind::PermanentFileNotAvailable));
+        }
+        if Self::path_is_root(&to) {
+            return Err(Error::from(ErrorKind::FileNameNotAllowedError));
+        }
+
+        let source = self.path_str(&from, TrailingSlash::Trim)?;
+        let destination = self.path_str(&to, TrailingSlash::Trim)?;
+
+        // GCS rejects a move of an object onto itself, but POSIX rename() and thus the filesystem
+        // back-end treat it as a successful no-op, provided that the file exists.
+        if source == destination {
+            return self.item(from).await.map(|_| ());
+        }
+
+        let uri = make_uri(format!(
+            "{}/storage/v1/b/{}/o/{}/moveTo/o/{}",
+            self.base_url, self.bucket_name, source, destination,
+        ))?;
+
+        self.http_post_raw(uri, None, &[(header::CONTENT_LENGTH.as_str(), "0")]).await?;
 
         Ok(())
     }
@@ -358,10 +393,15 @@ impl GcsClient {
         // Return retryable error if there's a connection error to GCS
         if !response.status().is_success() {
             let err_kind = match response.status().as_u16() {
+                // An invalid object name or an unmet condition stays wrong when the client retries.
+                400 | 412 => ErrorKind::PermanentFileNotAvailable,
                 404 => ErrorKind::PermanentFileNotAvailable,
                 401 | 403 => ErrorKind::PermissionDenied,
                 429 => ErrorKind::TransientFileNotAvailable,
-                _ => ErrorKind::LocalError,
+                // Another attempt may succeed after these, so tell the FTP client that it can retry.
+                408 | 409 | 500..=599 => ErrorKind::LocalError,
+                // Everything else, like an invalid object name, fails again until something changes.
+                _ => ErrorKind::PermanentFileNotAvailable,
             };
 
             let status = response.status();
@@ -403,8 +443,31 @@ impl GcsClient {
         self.http_raw(Method::DELETE, uri, None, &[]).await
     }
 
+    /// Sends a GET request, and sends it again after a transient failure.
+    ///
+    /// Only GET requests are retried because they are always safe to repeat. A failed request to
+    /// create or delete an object may have succeeded after all, so repeating it could undo what
+    /// another client did in the meantime or report a deleted file as missing. The body of an upload
+    /// cannot be sent twice either, because it comes straight from the data channel.
     async fn http_get_raw(&self, uri: Uri, headers: &[(&str, &str)]) -> Result<Response<Incoming>, Error> {
-        self.http_raw(Method::GET, uri, None, headers).await
+        let mut backoff = Backoff::start();
+        loop {
+            let error = match self.http_raw(Method::GET, uri.clone(), None, headers).await {
+                Ok(response) => return Ok(response),
+                Err(error) => error,
+            };
+
+            if !is_retryable(&error) {
+                return Err(error);
+            }
+            let Some(delay) = backoff.next_delay() else {
+                return Err(error);
+            };
+
+            // The FTP client only notices a delay, so leave a trace for whoever investigates it.
+            tracing::warn!(error = std::error::Error::source(&error), ?delay, "GCS request failed, retrying");
+            tokio::time::sleep(delay).await;
+        }
     }
 
     async fn http_post_raw(
@@ -439,6 +502,16 @@ enum TrailingSlash {
     Trim,
     Ensure,
     AsIs,
+}
+
+/// Tells whether a failed request may succeed when it is sent again without changes, according to
+/// <https://cloud.google.com/storage/docs/retry-strategy#response>.
+fn is_retryable(error: &Error) -> bool {
+    match std::error::Error::source(error).and_then(|source| source.downcast_ref::<HttpError>()) {
+        Some(http_error) => matches!(http_error.status_code, 408 | 429 | 500..=599),
+        // Without a response, this is the kind that `http_raw` gives to connection errors only.
+        None => error.kind() == ErrorKind::TransientFileNotAvailable,
+    }
 }
 
 async fn deserialize<T>(response: Response<Incoming>) -> Result<T, Error>

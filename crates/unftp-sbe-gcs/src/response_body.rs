@@ -91,7 +91,8 @@ impl ResponseBody {
     }
 
     pub(crate) fn dir_exists(&self) -> bool {
-        self.items.is_some() || self.prefixes.is_some()
+        // GCS leaves these fields out when they are empty, but fake-gcs-server sends empty arrays.
+        self.items.as_ref().is_some_and(|items| !items.is_empty()) || self.prefixes.as_ref().is_some_and(|prefixes| !prefixes.is_empty())
     }
 
     pub(crate) fn dir_empty(&self) -> bool {

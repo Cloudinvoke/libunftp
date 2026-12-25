@@ -6,9 +6,10 @@ use crate::{
     auth::UserDetail,
     server::controlchan::Reply,
     server::session::TraceId,
+    server::switchboard::SwitchboardKey,
     storage::{self, StorageBackend},
 };
-use std::fmt;
+use std::{fmt, net::IpAddr, path::PathBuf};
 use thiserror::Error;
 use tokio::sync::mpsc::{Receiver, Sender};
 use tokio::sync::oneshot;
@@ -63,6 +64,9 @@ pub struct DataChanRequest {
     pub command: DataChanCmd,
     /// Whether the transfer must use TLS (`PROT P`).
     pub data_tls: bool,
+    /// The working directory at the time of the command. The client may have changed it since it opened
+    /// the data connection.
+    pub cwd: PathBuf,
     /// Where to start reading or writing the file (`REST`). Zero for commands that `REST` does not apply to.
     pub start_pos: u64,
 }
@@ -141,7 +145,12 @@ pub enum ControlChanMsg {
     /// Failed to crate directory
     MkdirFail,
     /// Authentication successful
-    AuthSuccess { username: String, trace_id: TraceId },
+    AuthSuccess {
+        username: String,
+        trace_id: TraceId,
+        /// The client certificate was enough, so the client did not have to send PASS
+        via_cert: bool,
+    },
     /// Authentication failed
     AuthFailed,
     /// Sent to switch the control channel to TLS/SSL mode.
@@ -160,15 +169,6 @@ impl fmt::Display for ControlChanMsg {
     }
 }
 
-/// The passive command that asked for a data port, which decides the shape of the reply
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PassiveCommand {
-    /// RFC 959 `PASV`, which replies with an IPv4 address and a port
-    Pasv,
-    /// RFC 2428 `EPSV`, which replies with a port only
-    Epsv,
-}
-
 /// An error that occurred during port allocation
 #[derive(Error, Debug)]
 #[error("Could not allocate port")]
@@ -176,6 +176,9 @@ pub struct PortAllocationError;
 
 // ProxyLoopMsg is sent to the proxy loop when proxy protocol mode is enabled. See the
 // Server::proxy_protocol_mode and Server::listen_proxy_protocol_mode methods.
+//
+// The messages carry all that the loop needs to know of the session, because it must not lock one. A
+// session is locked for as long as a transfer lasts, and this loop serves all the other clients too.
 #[derive(Debug)]
 pub(crate) enum SwitchboardMessage<Storage, User>
 where
@@ -183,13 +186,16 @@ where
     User: UserDetail,
 {
     /// Command to assign a data port to a session
-    AssignDataPortCommand(
-        SharedSession<Storage, User>,
-        PassiveCommand,
-        oneshot::Sender<Result<Reply, PortAllocationError>>,
-    ),
+    AssignDataPortCommand {
+        session: SharedSession<Storage, User>,
+        /// The address that the data connection will come from
+        client: IpAddr,
+        /// The data port that the session had before, which the new one replaces
+        previous: Option<SwitchboardKey>,
+        reply_tx: oneshot::Sender<Result<SwitchboardKey, PortAllocationError>>,
+    },
     /// Command to clean up an active data channel (used when exiting the control loop)
-    CloseDataPortCommand(SharedSession<Storage, User>),
+    CloseDataPortCommand(SharedSession<Storage, User>, SwitchboardKey),
 }
 
 pub(crate) type SwitchboardSender<Storage, User> = Sender<SwitchboardMessage<Storage, User>>;

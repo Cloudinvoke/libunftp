@@ -12,14 +12,13 @@ use crate::{
         controlchan::{
             Reply,
             error::ControlChanError,
-            handler::{CommandContext, CommandHandler},
+            handler::{CommandContext, CommandHandler, follow_up},
         },
     },
     storage::{Metadata, StorageBackend},
 };
 use async_trait::async_trait;
 use std::{path::PathBuf, sync::Arc};
-use tokio::sync::mpsc::Sender;
 
 #[derive(Debug)]
 pub struct Mkd {
@@ -41,29 +40,21 @@ where
 {
     #[tracing_attributes::instrument]
     async fn handle(&self, args: CommandContext<Storage, User>) -> Result<Reply, ControlChanError> {
-        let session = args.session.lock().await;
-        let user = session.user.clone();
-        let storage = Arc::clone(&session.storage);
-        let path: PathBuf = session.cwd.join(self.path.clone());
+        let (user, storage, path) = {
+            let session = args.session.lock().await;
+            (session.user.clone(), Arc::clone(&session.storage), session.cwd.join(&self.path))
+        };
         let path_str = path.to_string_lossy().to_string();
-        let tx: Sender<ControlChanMsg> = args.tx_control_chan.clone();
-        let logger = args.logger;
-        tokio::spawn(async move {
-            match storage.mkd((*user).as_ref().unwrap(), &path).await {
-                Err(err) => {
-                    slog::warn!(logger, "MKD: Failure creating directory {:?} {}", path_str, err);
-                    if let Err(err) = tx.send(ControlChanMsg::StorageError(err)).await {
-                        slog::warn!(logger, "MKD: Could not send internal message to notify of MKD failure: {}", err);
-                    }
-                }
-                _ => {
-                    slog::info!(logger, "MKD: Successfully created directory {:?}", path_str);
-                    if let Err(err) = tx.send(ControlChanMsg::MkDirSuccess { path: path_str }).await {
-                        slog::warn!(logger, "MKD: Could not send internal message to notify of MKD success: {}", err);
-                    }
-                }
+        match storage.mkd((*user).as_ref().unwrap(), &path).await {
+            Ok(_) => {
+                slog::info!(args.logger, "MKD: Successfully created directory {:?}", path_str);
+                follow_up(&args.tx_follow_up, ControlChanMsg::MkDirSuccess { path: path_str })?;
             }
-        });
+            Err(err) => {
+                slog::warn!(args.logger, "MKD: Failure creating directory {:?} {}", path_str, err);
+                follow_up(&args.tx_follow_up, ControlChanMsg::StorageError(err))?;
+            }
+        }
         Ok(Reply::none())
     }
 }
