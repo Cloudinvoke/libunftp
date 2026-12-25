@@ -38,11 +38,18 @@ where
 /// Clients read the path from between the double quotes, so [RFC 959, Appendix II](https://www.rfc-editor.org/rfc/rfc959#appendix-II) has
 /// a double quote inside the name doubled to keep it from ending the path early.
 pub(crate) fn quoted_pathname(path: &str) -> String {
-    // On Windows systems, the path will be formatted with Windows style separators ('\')
-    // Most FTP clients expect normal UNIX separators ('/'), and they have trouble handling
-    // Windows style separators, so if we are on a Windows host, we replace the separators here.
-    #[cfg(windows)]
-    let path = path.replace(std::path::MAIN_SEPARATOR, "/");
+    format!("\"{}\"", with_unix_separators(path).replace('"', "\"\""))
+}
 
-    format!("\"{}\"", path.replace('"', "\"\""))
+/// Formats a path for a reply, with `/` between the names.
+///
+/// On Windows systems, the path will be formatted with Windows style separators ('\')
+/// Most FTP clients expect normal UNIX separators ('/'), and they have trouble handling
+/// Windows style separators, so if we are on a Windows host, we replace the separators here.
+pub(crate) fn with_unix_separators(path: &str) -> String {
+    if cfg!(windows) {
+        path.replace(std::path::MAIN_SEPARATOR, "/")
+    } else {
+        path.to_owned()
+    }
 }

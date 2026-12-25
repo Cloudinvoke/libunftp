@@ -75,6 +75,8 @@ fn normalize(path: &Path) -> PathBuf {
             Component::ParentDir => {
                 normalized.pop();
             }
+            // On Windows the component itself would be pushed as `\`.
+            Component::RootDir => normalized.push("/"),
             other => normalized.push(other),
         }
     }
