@@ -25,6 +25,7 @@ use unftp_core::storage::{Error, ErrorKind};
 use yup_oauth2::{CustomHyperClientBuilder, ServiceAccountAuthenticator};
 
 use crate::{
+    backoff::Backoff,
     options::AuthMethod,
     response_body::{Item, ResponseBody},
     workload_identity,
@@ -361,7 +362,10 @@ impl GcsClient {
                 404 => ErrorKind::PermanentFileNotAvailable,
                 401 | 403 => ErrorKind::PermissionDenied,
                 429 => ErrorKind::TransientFileNotAvailable,
-                _ => ErrorKind::LocalError,
+                // Another attempt may succeed after these, so tell the FTP client that it can retry.
+                408 | 409 | 500..=599 => ErrorKind::LocalError,
+                // Everything else, like an invalid object name, fails again until something changes.
+                _ => ErrorKind::PermanentFileNotAvailable,
             };
 
             let status = response.status();
@@ -403,8 +407,31 @@ impl GcsClient {
         self.http_raw(Method::DELETE, uri, None, &[]).await
     }
 
+    /// Sends a GET request, and sends it again after a transient failure.
+    ///
+    /// Only GET requests are retried because they are always safe to repeat. A failed request to
+    /// create or delete an object may have succeeded after all, so repeating it could undo what
+    /// another client did in the meantime or report a deleted file as missing. The body of an upload
+    /// cannot be sent twice either, because it comes straight from the data channel.
     async fn http_get_raw(&self, uri: Uri, headers: &[(&str, &str)]) -> Result<Response<Incoming>, Error> {
-        self.http_raw(Method::GET, uri, None, headers).await
+        let mut backoff = Backoff::start();
+        loop {
+            let error = match self.http_raw(Method::GET, uri.clone(), None, headers).await {
+                Ok(response) => return Ok(response),
+                Err(error) => error,
+            };
+
+            if !is_retryable(&error) {
+                return Err(error);
+            }
+            let Some(delay) = backoff.next_delay() else {
+                return Err(error);
+            };
+
+            // The FTP client only notices a delay, so leave a trace for whoever investigates it.
+            tracing::warn!(error = std::error::Error::source(&error), ?delay, "GCS request failed, retrying");
+            tokio::time::sleep(delay).await;
+        }
     }
 
     async fn http_post_raw(
@@ -439,6 +466,16 @@ enum TrailingSlash {
     Trim,
     Ensure,
     AsIs,
+}
+
+/// Tells whether a failed request may succeed when it is sent again without changes, according to
+/// <https://cloud.google.com/storage/docs/retry-strategy#response>.
+fn is_retryable(error: &Error) -> bool {
+    match std::error::Error::source(error).and_then(|source| source.downcast_ref::<HttpError>()) {
+        Some(http_error) => matches!(http_error.status_code, 408 | 429 | 500..=599),
+        // Without a response, this is the kind that `http_raw` gives to connection errors only.
+        None => error.kind() == ErrorKind::TransientFileNotAvailable,
+    }
 }
 
 async fn deserialize<T>(response: Response<Incoming>) -> Result<T, Error>
