@@ -49,7 +49,7 @@ where
         if is_missing(&args.session, &path).await {
             slog::warn!(logger, "RETR: file not found: {:?}", path);
             let mut session = args.session.lock().await;
-            session.close_data_channel();
+            session.close_data_channel().await;
             // The offset was meant for this command, so the next one must not get it.
             let start_pos = std::mem::take(&mut session.start_pos);
             // The data channel registers the outcome of the transfers that it gets to see.

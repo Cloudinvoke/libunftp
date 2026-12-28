@@ -115,6 +115,28 @@ async fn a_missing_file_is_refused_before_the_client_connects_to_the_passive_por
     client.retrieve(data).await;
 }
 
+// A client that connects late must not get the data connection of its next transfer. The refusal closes
+// the port, and a fresh EPSV that gets another port leaves it closed.
+#[tokio::test(flavor = "current_thread")]
+async fn a_late_connection_after_a_refusal_does_not_replace_the_next_one() {
+    let server = start().await;
+    let mut client = Client::log_in(&server).await;
+    // The ports are random. If they are the same, nothing tells the late connection from the right one, so
+    // this test is about two different ports.
+    let new = loop {
+        let old = client.passive().await;
+        client.expect("RETR missing", "550 ").await;
+        assert!(TcpStream::connect(("127.0.0.1", old)).await.is_err(), "the port is open after the refusal");
+        let new = client.passive().await;
+        if new != old {
+            assert!(TcpStream::connect(("127.0.0.1", old)).await.is_err(), "the port is open after the next EPSV");
+            break new;
+        }
+    };
+    let data = TcpStream::connect(("127.0.0.1", new)).await.unwrap();
+    client.retrieve(data).await;
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn an_existing_file_is_sent() {
     let server = start().await;
