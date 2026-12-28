@@ -22,9 +22,14 @@ const INITIAL_DELAY: Duration = Duration::from_secs(1);
 /// throttled together from retrying together.
 const MAX_JITTER_MILLIS: u64 = 1000;
 
-/// No retry starts later than this after the first attempt. It limits the total time when the
-/// attempts themselves are slow, for example because connecting times out.
-const MAX_ELAPSED: Duration = Duration::from_secs(15);
+/// The budget for scheduling retries, counted from the start of the first attempt. A retry is only
+/// scheduled if its delay ends within this time. That keeps slow attempts, for example when
+/// connecting times out, from being repeated over and over.
+///
+/// This is not a deadline for the request or the FTP command. The budget is checked before the delay,
+/// and an attempt that has started is never cancelled. An attempt can also start after the budget
+/// when the task wakes up late.
+const RETRY_BUDGET: Duration = Duration::from_secs(15);
 
 /// The state of the retries of one request.
 pub(crate) struct Backoff {
@@ -41,7 +46,8 @@ impl Backoff {
         }
     }
 
-    /// Returns the time to wait before the next attempt, or `None` when it is time to give up.
+    /// Returns the time to wait before the next attempt, or `None` when there are no retries left or
+    /// the delay would exceed the retry budget.
     pub(crate) fn next_delay(&mut self) -> Option<Duration> {
         if self.retries == MAX_RETRIES {
             return None;
@@ -50,7 +56,7 @@ impl Backoff {
         let delay = INITIAL_DELAY * 2u32.pow(self.retries) + jitter();
         self.retries += 1;
 
-        (self.started.elapsed() + delay <= MAX_ELAPSED).then_some(delay)
+        (self.started.elapsed() + delay <= RETRY_BUDGET).then_some(delay)
     }
 }
 

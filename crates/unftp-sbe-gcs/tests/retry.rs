@@ -5,6 +5,8 @@
 //! in `main.rs` they need neither Docker nor fixed ports. They use the paused clock of Tokio, which
 //! skips the waiting time but still measures it.
 
+use async_ftp::FtpStream;
+use libunftp::ServerBuilder;
 use pretty_assertions::assert_eq;
 use std::collections::VecDeque;
 use std::fmt::Debug;
@@ -240,5 +242,46 @@ async fn tells_permanent_from_transient_failures() {
     ] {
         gcs.will_reply([Reply::Status(status)]);
         assert_eq!(kind(gcs.storage.del(&USER, "file").await), expected, "{status}");
+    }
+}
+
+/// Logs in to an FTP server that stores its files in the mock.
+async fn ftp_client(gcs: &MockGcs) -> FtpStream {
+    let storage = gcs.storage.clone();
+    let server = ServerBuilder::new(Box::new(move || storage.clone())).build().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(server.listen_with_listener(listener));
+
+    let mut client = FtpStream::connect(addr).await.unwrap();
+    client.login("anonymous", "").await.unwrap();
+    client
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn ftp_client_changes_directory_after_transient_failures() {
+    let gcs = MockGcs::start().await;
+    let mut client = ftp_client(&gcs).await;
+
+    gcs.will_reply([Reply::Status(503), Reply::Disconnect, Reply::Status(429), Reply::Ok(EMPTY_DIR)]);
+    client.cwd("dir").await.unwrap();
+    assert_eq!(gcs.methods().len(), 4);
+    assert_eq!(client.pwd().await.unwrap(), "/dir");
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn ftp_client_stays_in_directory_when_retries_run_out() {
+    let gcs = MockGcs::start().await;
+    let mut client = ftp_client(&gcs).await;
+    gcs.will_reply([Reply::Ok(EMPTY_DIR)]);
+    client.cwd("dir").await.unwrap();
+    gcs.requests();
+
+    for (failure, expected) in [(Reply::Status(503), "451 "), (Reply::Status(429), "450 ")] {
+        gcs.will_reply([failure]);
+        let error = client.cwd("other").await.unwrap_err().to_string();
+        assert!(error.contains(expected), "expected {expected}, got {error}");
+        assert_eq!(gcs.methods().len(), 4);
+        assert_eq!(client.pwd().await.unwrap(), "/dir");
     }
 }
