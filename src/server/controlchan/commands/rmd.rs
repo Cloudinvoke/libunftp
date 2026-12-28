@@ -12,7 +12,7 @@ use crate::{
         controlchan::{
             Reply,
             error::ControlChanError,
-            handler::{CommandContext, CommandHandler},
+            handler::{CommandContext, CommandHandler, follow_up},
         },
     },
     storage::{Metadata, StorageBackend},
@@ -44,22 +44,15 @@ where
         let storage = Arc::clone(&session.storage);
         let path = session.cwd.join(self.path.clone());
         let path_str = path.to_string_lossy().to_string();
-        let tx = args.tx_control_chan.clone();
         let logger = args.logger;
         match storage.rmd((*session.user).as_ref().unwrap(), path).await {
             Err(err) => {
                 slog::warn!(logger, "RMD: Failed to delete directory {}: {}", path_str, err);
-                let r = tx.send(ControlChanMsg::StorageError(err)).await;
-                if let Err(e) = r {
-                    slog::warn!(logger, "RMD: Could not send internal message to notify of RMD error: {}", e);
-                }
+                follow_up(&args.tx_follow_up, ControlChanMsg::StorageError(err))?;
             }
             _ => {
                 slog::info!(logger, "RMD: Successfully removed directory {:?}", path_str);
-                let r = tx.send(ControlChanMsg::RmDirSuccess { path: path_str }).await;
-                if let Err(e) = r {
-                    slog::warn!(logger, "RMD: Could not send internal message to notify of RMD success: {}", e);
-                }
+                follow_up(&args.tx_follow_up, ControlChanMsg::RmDirSuccess { path: path_str })?;
             }
         }
         Ok(Reply::none())

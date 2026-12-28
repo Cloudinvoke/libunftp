@@ -49,7 +49,10 @@ async fn serve_listing(stream: TcpStream) {
         r#"{"items":[],"prefixes":[]}"#.to_string()
     } else if prefix == "root/paged/" && parameter("pageToken").is_none() {
         // GCS may return a page without any results before the last one.
-        r#"{"nextPageToken":"next"}"#.to_string()
+        r#"{"nextPageToken":"a+b/c="}"#.to_string()
+    } else if parameter("pageToken").is_some_and(|token| token != "a%2Bb%2Fc%3D") {
+        // GCS refuses a token that it did not hand out. Nothing in the listing means the same here.
+        "{}".to_string()
     } else {
         // Like GCS with `delimiter=/&includeTrailingDelimiter=true`, and without the empty fields.
         let mut items = Vec::new();
@@ -169,4 +172,12 @@ async fn read_reply(control: &mut BufReader<TcpStream>, expected: &str) -> Strin
     control.read_line(&mut reply).await.unwrap();
     assert!(reply.starts_with(expected), "expected {expected:?}, got {reply:?}");
     reply
+}
+
+/// APPE and a resumed STOR write from an offset. GCS can only replace the whole object.
+#[tokio::test(flavor = "current_thread")]
+async fn writing_from_an_offset_is_refused() {
+    let storage = gcs("/root").await;
+    let result = storage.put(&DefaultUser {}, &b"more"[..], "/test_thingy", 4).await;
+    assert_eq!(result.map_err(|err| err.kind()), Err(ErrorKind::CommandNotImplemented));
 }

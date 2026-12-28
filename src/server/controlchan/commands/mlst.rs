@@ -8,6 +8,7 @@ use crate::{
     auth::UserDetail,
     server::controlchan::{
         Reply, ReplyCode,
+        commands::with_unix_separators,
         error::ControlChanError,
         handler::{CommandContext, CommandHandler},
     },
@@ -43,7 +44,10 @@ where
             (session.user.clone(), Arc::clone(&session.storage), session.cwd.clone())
         };
 
-        let path = if let Some(p) = &self.path { p.clone().into() } else { cwd };
+        let path = match &self.path {
+            Some(path) => cwd.join(path),
+            None => cwd,
+        };
 
         let metadata = match storage.metadata((*user).as_ref().unwrap(), &path).await {
             Ok(m) => m,
@@ -53,7 +57,7 @@ where
         };
 
         let facts_str = format_facts(&metadata);
-        let Ok(response) = ReplyLine::new(format!(" {} {}", facts_str, path.display())) else {
+        let Ok(response) = ReplyLine::new(format!(" {} {}", facts_str, with_unix_separators(&path.display().to_string()))) else {
             return Ok(Reply::new(ReplyCode::FileError, "Path cannot be represented on one MLST reply line"));
         };
         Ok(Reply::new_multiline(ReplyCode::FileActionOkay, [" Listing", response.as_str(), "End"]))

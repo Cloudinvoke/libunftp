@@ -44,7 +44,7 @@ pub(super) async fn use_data_connection<S, U>(
     logger: slog::Logger,
     session: SharedSession<S, U>,
     tx_control_chan: Sender<ControlChanMsg>,
-    tx_follow_up_reply: Sender<Reply>,
+    tx_follow_up: Sender<ControlChanMsg>,
     stream: TcpStream,
     reply: Reply,
 ) -> Result<Reply, ControlChanError>
@@ -56,5 +56,5 @@ where
     let transfer_was_waiting = session.lock().await.cancel_awaited_data_connection().await;
     setup_inter_loop_comms(session.clone(), tx_control_chan).await;
     datachan::spawn_processing(logger, session, stream, None).await;
-    complete_waiting_transfer(&tx_follow_up_reply, transfer_was_waiting, not_connected_reply(), reply)
+    complete_waiting_transfer(&tx_follow_up, transfer_was_waiting, not_connected_reply(), reply)
 }

@@ -155,11 +155,17 @@ use ring::{
     digest::SHA256_OUTPUT_LEN,
     pbkdf2::{PBKDF2_HMAC_SHA256, verify},
 };
-use serde::Deserialize;
+use serde::{Deserialize, de::IgnoredAny};
 use std::{collections::HashMap, fs, io::prelude::*, num::NonZeroU32, path::Path, time::Duration};
-use tokio::time::sleep;
+use tokio::{
+    task::spawn_blocking,
+    time::{Instant, sleep_until},
+};
 use unftp_core::auth::{AuthenticationError, Authenticator, Principal};
 use valid::{Validate, constraint::Length};
+
+/// How long it takes to refuse a login, which slows down guessing.
+const REFUSAL_DELAY: Duration = Duration::from_millis(1500);
 
 #[derive(Deserialize, Clone, Debug)]
 struct ClientCertCredential {
@@ -182,6 +188,10 @@ enum Credentials {
         password: Option<String>,
         client_cert: Option<ClientCertCredential>,
         allowed_ip_ranges: Option<Vec<String>>,
+        // Set when the entry was meant to be a Pbkdf2 one, but did not match it.
+        pbkdf2_salt: Option<IgnoredAny>,
+        pbkdf2_key: Option<IgnoredAny>,
+        pbkdf2_iter: Option<IgnoredAny>,
     },
 }
 
@@ -261,6 +271,9 @@ impl JsonFileAuthenticator {
                 password,
                 client_cert,
                 allowed_ip_ranges: ip_ranges,
+                pbkdf2_salt: None,
+                pbkdf2_key: None,
+                pbkdf2_iter: None,
             } => (
                 username.clone(),
                 UserCreds {
@@ -269,6 +282,11 @@ impl JsonFileAuthenticator {
                     allowed_ip_ranges: Self::parse_ip_range(username, ip_ranges)?,
                 },
             ),
+            // Without this, a mistake in the hash would leave the user without a password. If the entry has
+            // a client_cert, the certificate would then be enough to log in.
+            Credentials::Plaintext { username, .. } => {
+                return Err(format!("User \"{username}\" needs a valid pbkdf2_salt, pbkdf2_key and pbkdf2_iter").into());
+            }
             Credentials::Pbkdf2 {
                 username,
                 pbkdf2_salt,
@@ -314,7 +332,9 @@ impl JsonFileAuthenticator {
             .transpose()
     }
 
-    fn check_password(given_password: &str, actual_password: &Password) -> Result<(), ()> {
+    // Hashing keeps a CPU busy for a good part of a second, so it must not run on a thread that serves
+    // other connections.
+    async fn check_password(given_password: &str, actual_password: &Password) -> Result<(), ()> {
         match actual_password {
             Password::PlainPassword { password } => {
                 if let Some(pwd) = password {
@@ -327,7 +347,13 @@ impl JsonFileAuthenticator {
                 pbkdf2_iter,
                 pbkdf2_salt,
                 pbkdf2_key,
-            } => verify(PBKDF2_HMAC_SHA256, *pbkdf2_iter, pbkdf2_salt, given_password.as_bytes(), pbkdf2_key).map_err(|_| ()),
+            } => {
+                let (iter, salt, key, password) = (*pbkdf2_iter, pbkdf2_salt.clone(), pbkdf2_key.clone(), given_password.to_owned());
+                spawn_blocking(move || verify(PBKDF2_HMAC_SHA256, iter, &salt, password.as_bytes(), &key))
+                    .await
+                    .map_err(|_| ())?
+                    .map_err(|_| ())
+            }
         }
     }
 
@@ -347,6 +373,9 @@ impl JsonFileAuthenticator {
 impl Authenticator for JsonFileAuthenticator {
     #[tracing_attributes::instrument(skip_all)]
     async fn authenticate(&self, username: &str, creds: &unftp_core::auth::Credentials) -> Result<Principal, AuthenticationError> {
+        // Counted from the start, so that the time it takes to refuse a login doesn't include the hashing.
+        // That would tell existing users from unknown ones.
+        let refuse_at = Instant::now() + REFUSAL_DELAY;
         let res = if let Some(actual_creds) = self.credentials_map.get(username) {
             let client_cert = &actual_creds.client_cert;
             let certificate = &creds.certificate_chain.as_ref().and_then(|x| x.first());
@@ -386,7 +415,7 @@ impl Authenticator for JsonFileAuthenticator {
 
             let pass_check_result = match &creds.password {
                 Some(given_password) => {
-                    if Self::check_password(given_password, &actual_creds.password).is_ok() {
+                    if Self::check_password(given_password, &actual_creds.password).await.is_ok() {
                         Some(Ok(Principal {
                             username: username.to_string(),
                         }))
@@ -428,7 +457,7 @@ impl Authenticator for JsonFileAuthenticator {
         };
 
         if res.is_err() {
-            sleep(Duration::from_millis(1500)).await;
+            sleep_until(refuse_at).await;
         }
 
         res
@@ -583,6 +612,50 @@ mod test {
             Err(AuthenticationError::IpDisallowed)
         ));
     }
+
+    #[test]
+    fn an_incomplete_password_hash_is_refused() {
+        use super::*;
+
+        for hash in [
+            r#""pbkdf2_salt": "c2FsdA==", "pbkdf2_iter": 500000"#,
+            r#""pbkdf2_salt": "c2FsdA==", "pbkdf2_key": "a2V5""#,
+            r#""pbkdf2_salt": "c2FsdA==", "pbkdf2_key": "a2V5", "pbkdf2_iter": 0"#,
+            r#""pbkdf2_salt": "c2FsdA==", "pbkdf2_key": "a2V5", "pbkdf2_iter": "500000""#,
+        ] {
+            let json = format!(r#"[{{"username": "alice", {hash}, "client_cert": {{}}}}]"#);
+            let error = JsonFileAuthenticator::from_json(json).err().expect(hash).to_string();
+            assert!(error.contains("alice"), "{error}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unknown_user_and_a_wrong_password_take_the_same_time() {
+        use super::*;
+
+        // The hash takes long enough to stand out, also in a release build.
+        let json = r#"[{"username": "alice", "pbkdf2_salt": "c2FsdA==", "pbkdf2_key": "a2V5", "pbkdf2_iter": 2000000}]"#;
+        let authenticator = JsonFileAuthenticator::from_json(json).unwrap();
+        let start = Instant::now();
+        assert!(
+            JsonFileAuthenticator::check_password("wrong", &authenticator.credentials_map["alice"].password)
+                .await
+                .is_err()
+        );
+        let hashing = start.elapsed();
+
+        let mut times = Vec::new();
+        for user in ["alice", "mallory"] {
+            let start = Instant::now();
+            assert!(authenticator.authenticate(user, &"wrong".into()).await.is_err());
+            times.push(start.elapsed());
+        }
+        assert!(
+            times[0].abs_diff(times[1]) < hashing / 2 || hashing > REFUSAL_DELAY,
+            "{times:?}, hashing takes {hashing:?}"
+        );
+    }
+
     #[tokio::test]
     async fn test_json_cert_sufficient() {
         use super::*;
@@ -709,6 +782,21 @@ mod test {
 ]"#;
         let json_authenticator = JsonFileAuthenticator::from_json(json).unwrap();
         let client_cert: Vec<u8> = cert.to_vec();
+
+        // Only the whole Common Name counts, and no other part of the subject.
+        let checked_cert = ClientCert(client_cert.clone());
+        assert!(checked_cert.verify_cn("unftp-client.mysite.com").unwrap());
+        for name in [
+            "",
+            "client",
+            "unftp-client",
+            "mysite.com",
+            "NL",
+            "UNFTP-CLIENT.mysite.com",
+            "CN=unftp-client.mysite.com",
+        ] {
+            assert!(!checked_cert.verify_cn(name).unwrap(), "{name:?}");
+        }
 
         // correct certificate and password combo authenticates successfully
         assert_eq!(

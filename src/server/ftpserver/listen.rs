@@ -1,6 +1,6 @@
 //! Contains the code that listens to control channel connections in a non-proxy protocol mode.
 
-use super::{ServerError, chosen::OptionsHolder};
+use super::{ServerError, chosen::OptionsHolder, listen_prebound::pause_after_accept_error};
 use crate::server::failed_logins::FailedLoginsCache;
 use crate::server::shutdown;
 use crate::{auth::UserDetail, server::controlchan, storage::StorageBackend};
@@ -64,7 +64,7 @@ where
                     }
                 }
                 Err(err) => {
-                    slog::error!(logger, "Error accepting incoming control connection {:?}", err);
+                    pause_after_accept_error(&logger, err).await;
                 }
             }
         }
@@ -79,7 +79,10 @@ where
         socket_addr: SocketAddr,
     ) {
         let fd = tcp_stream.as_raw_fd();
-        nix::fcntl::fcntl(tcp_stream, nix::fcntl::FcntlArg::F_SETFD(nix::fcntl::FdFlag::empty())).unwrap();
+        if let Err(err) = nix::fcntl::fcntl(tcp_stream, nix::fcntl::FcntlArg::F_SETFD(nix::fcntl::FdFlag::empty())) {
+            slog::error!(logger, "Could not pass the connection from {:?} to a helper process: {}", socket_addr, err);
+            return;
+        }
         let result = tokio::process::Command::new(helper)
             .args(connection_helper_args.iter())
             .arg(fd.to_string())

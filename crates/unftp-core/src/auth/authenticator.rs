@@ -158,18 +158,14 @@ pub struct ClientCert(pub Vec<u8>);
 use x509_parser::prelude::parse_x509_certificate;
 
 impl ClientCert {
-    /// Returns whether the rendered certificate subject contains `allowed_cn`.
+    /// Returns whether `allowed_cn` is a Common Name in the subject of the certificate.
     ///
-    /// This is a case-sensitive substring check of the full subject, not an exact comparison of
-    /// the certificate's Common Name field. Returns an error if the certificate cannot be parsed.
+    /// The whole name must be equal, including case. Anything less would let someone with a valid
+    /// certificate for `malice`, or for an organization called `alice`, log in as `alice`. Returns an
+    /// error if the certificate cannot be parsed.
     pub fn verify_cn(&self, allowed_cn: &str) -> Result<bool, std::io::Error> {
-        let client_cert = parse_x509_certificate(&self.0);
-        let subject = match client_cert {
-            Ok(c) => c.1.subject().to_string(),
-            Err(e) => return Err(std::io::Error::other(e.to_string())),
-        };
-
-        Ok(subject.contains(allowed_cn))
+        let (_, client_cert) = parse_x509_certificate(&self.0).map_err(|e| std::io::Error::other(e.to_string()))?;
+        Ok(client_cert.subject().iter_common_name().any(|cn| cn.as_str().is_ok_and(|cn| cn == allowed_cn)))
     }
 }
 

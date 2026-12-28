@@ -260,14 +260,9 @@ async fn curl_epsv_through_tcp6_proxy() {
 
     let proxy_control = TcpListener::bind("[::1]:0").await.unwrap();
     let control_addr = proxy_control.local_addr().unwrap();
-    // The switchboard chooses below the upper bound. Hold its one usable port open in the relay.
-    let (proxy_data, data_port, passive_ports) = loop {
-        let listener = TcpListener::bind("[::1]:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        if let Some(end) = port.checked_add(1) {
-            break (listener, port, port..=end);
-        }
-    };
+    // Hold the only port of the passive range open in the relay.
+    let proxy_data = TcpListener::bind("[::1]:0").await.unwrap();
+    let data_port = proxy_data.local_addr().unwrap().port();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let backend = listener.local_addr().unwrap();
     let root = common::TempRoot::new();
@@ -275,7 +270,7 @@ async fn curl_epsv_through_tcp6_proxy() {
     let storage_root = root.0.clone();
     let server = ServerBuilder::new(Box::new(move || Filesystem::new(storage_root.clone()).unwrap()))
         .proxy_protocol_mode(control_addr.port())
-        .passive_ports(passive_ports)
+        .passive_ports(data_port..=data_port)
         .proxy_protocol_peer_filter(|peer| peer.is_ipv4() && peer.ip().is_loopback())
         .build()
         .unwrap();
@@ -708,12 +703,15 @@ async fn clients_reject_clear_data_when_required() {
 #[ignore = "requires lftp and GNU wget"]
 async fn plain_clients_and_wget_restart() {
     let server = server(TlsFlags::default(), FtpsSessionReuse::Optional).await;
-    let script = format!(
-        "set cmd:fail-exit yes; set net:max-retries 1; set ftp:ssl-allow no; \
-         open -u anonymous,test ftp://{}; cat payload; bye",
-        server.addr
-    );
-    assert_eq!(run("lftp", &["--norc", "-c", &script]).await.stdout, CONTENT.as_bytes());
+    // Without sync mode, lftp sends the login and the commands after it without waiting for replies.
+    for sync in ["on", "off"] {
+        let script = format!(
+            "set cmd:fail-exit yes; set net:max-retries 1; set ftp:ssl-allow no; set ftp:sync-mode {sync}; \
+             open -u anonymous,test ftp://{}; cat payload; bye",
+            server.addr
+        );
+        assert_eq!(run("lftp", &["--norc", "-c", &script]).await.stdout, CONTENT.as_bytes());
+    }
     let url = format!("ftp://{}/payload", server.addr);
     assert_eq!(
         run("wget", &["--no-config", "--no-proxy", "--tries=1", "-O", "-", &url]).await.stdout,

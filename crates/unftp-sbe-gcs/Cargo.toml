@@ -54,5 +54,6 @@ slog-async = "2.8.0"
 slog-stdlog = "4.1.1"
 slog-term = "2.9.2"
 tempfile = "3.27.0"
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+# test-util has the paused clock that lets the tests measure retry delays without waiting for them.
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
 tracing-subscriber = "0.3.24"

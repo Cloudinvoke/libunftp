@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::{Mutex, RwLock};
+use tokio::sync::Mutex;
 
 #[derive(Hash, Eq, PartialEq, Debug, Clone)]
 struct FailedLoginsKey {
@@ -21,11 +21,11 @@ struct FailedLoginsEntry {
 }
 
 impl FailedLoginsEntry {
-    fn new() -> Mutex<FailedLoginsEntry> {
-        Mutex::new(FailedLoginsEntry {
-            attempts: 1,
+    fn new() -> FailedLoginsEntry {
+        FailedLoginsEntry {
+            attempts: 0,
             last_attempt_at: Instant::now(),
-        })
+        }
     }
 
     fn time_elapsed(&self) -> Duration {
@@ -41,7 +41,7 @@ impl FailedLoginsEntry {
 #[derive(Debug)]
 pub struct FailedLoginsCache {
     policy: FailedLoginsPolicy,
-    failed_logins: Arc<RwLock<HashMap<FailedLoginsKey, Mutex<FailedLoginsEntry>>>>,
+    failed_logins: Mutex<HashMap<FailedLoginsKey, FailedLoginsEntry>>,
 }
 
 #[derive(Debug)]
@@ -56,7 +56,7 @@ impl FailedLoginsCache {
     pub fn new(policy: FailedLoginsPolicy) -> Arc<FailedLoginsCache> {
         Arc::new(FailedLoginsCache {
             policy,
-            failed_logins: Arc::new(RwLock::new(HashMap::new())),
+            failed_logins: Mutex::new(HashMap::new()),
         })
     }
 
@@ -84,32 +84,18 @@ impl FailedLoginsCache {
 
     /// Upon failed login: increments failed attempts counter, returns the lock status if account is locked out
     pub async fn failed(&self, ip: IpAddr, user: String) -> Option<LockState> {
-        let map = self.failed_logins.read().await;
-        let key = self.getkey(ip, user);
-        let entry = map.get(&key);
-        // Let's first check, whether this client has any recent failed logins
-        let attempts = match entry {
-            Some(entry) => {
-                let mut entry = entry.lock().await;
-                // If expired, reset to first failed login attempt
-                if self.is_expired(entry.time_elapsed()) {
-                    entry.attempts = 1;
-                } else {
-                    entry.attempts += 1;
-                }
-                entry.touch();
-                entry.attempts
-            }
-            None => {
-                drop(map);
-                let mut map = self.failed_logins.write().await;
-                let entry = FailedLoginsEntry::new();
-                map.insert(key, entry);
-                1 // first failed login attempt
-            }
-        };
+        // One lock for the lookup and the update. A client can try passwords over many connections at
+        // once, and each of these attempts must count.
+        let mut map = self.failed_logins.lock().await;
+        let entry = map.entry(self.getkey(ip, user)).or_insert_with(FailedLoginsEntry::new);
+        // If expired, reset to first failed login attempt
+        if self.is_expired(entry.time_elapsed()) {
+            entry.attempts = 0;
+        }
+        entry.attempts = entry.attempts.saturating_add(1);
+        entry.touch();
 
-        match attempts {
+        match entry.attempts {
             a if a == self.policy.max_attempts => Some(LockState::MaxFailuresReached),
             a if a > self.policy.max_attempts => Some(LockState::AlreadyLocked),
             _ => None,
@@ -118,49 +104,26 @@ impl FailedLoginsCache {
 
     /// Upon successful login: returns a status if the account is (still) locked out, otherwise deletes the cached entry and returns no status
     pub async fn success(&self, ip: IpAddr, user: String) -> Option<LockState> {
-        let map = self.failed_logins.read().await;
         let key = self.getkey(ip, user);
-        let entry = map.get(&key);
+        let mut map = self.failed_logins.lock().await;
         // if there's an existing entry, we need to check if allowed to log in
-        let (is_expired, is_locked) = {
-            let entry = entry?.lock().await;
-            (self.is_expired(entry.time_elapsed()), self.is_locked(entry.attempts))
-        };
-
-        drop(map);
-
-        match (is_expired, is_locked) {
-            (false, true) => Some(LockState::AlreadyLocked),
-            (_, _) => {
-                let mut map = self.failed_logins.write().await;
-                map.remove(&key);
-                None
-            }
+        let entry = map.get(&key)?;
+        if !self.is_expired(entry.time_elapsed()) && self.is_locked(entry.attempts) {
+            return Some(LockState::AlreadyLocked);
         }
+        map.remove(&key);
+        None
     }
 
     /// Remove expired entries without holding a cache reference beyond this call.
     pub async fn sweep_expired(&self, logger: &Logger) {
-        let mut map = self.failed_logins.write().await;
-        let mut expired_entries = Vec::new();
-        for (key, entry) in map.iter() {
-            let entry = entry.lock().await;
-            slog::debug!(
-                logger,
-                "Checking expired entry: key={:?} attempts={} elapsed={:?} policy={:?}",
-                key,
-                entry.attempts,
-                entry.time_elapsed(),
-                self.policy
-            );
-            if self.is_expired(entry.time_elapsed()) {
-                expired_entries.push(key.clone());
+        self.failed_logins.lock().await.retain(|key, entry| {
+            let expired = self.is_expired(entry.time_elapsed());
+            if expired {
+                slog::debug!(logger, "Failed logins entry expired: {:?}", key);
             }
-        }
-        for key in expired_entries {
-            slog::debug!(logger, "Failed logins entry expired: {:?}", key);
-            map.remove(&key);
-        }
+            !expired
+        });
     }
 
     /// Periodically sweeps expired failed login entries from the HashMap
@@ -180,5 +143,45 @@ impl FailedLoginsCache {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FailedLoginsCache, LockState};
+    use crate::options::{FailedLoginsBlock, FailedLoginsPolicy};
+    use std::{net::Ipv4Addr, time::Duration};
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn attempts_at_the_same_time_all_count() {
+        const ATTEMPTS: u32 = 8;
+        let ip = Ipv4Addr::LOCALHOST.into();
+        // Each round is a chance to lose an attempt, as that takes two threads at the same place.
+        for _ in 0..500 {
+            let cache = FailedLoginsCache::new(FailedLoginsPolicy::new(ATTEMPTS, Duration::from_secs(60), FailedLoginsBlock::User));
+            let attempts: Vec<_> = (0..ATTEMPTS)
+                .map(|_| {
+                    let cache = cache.clone();
+                    tokio::spawn(async move { cache.failed(ip, "alice".into()).await })
+                })
+                .collect();
+            for attempt in attempts {
+                attempt.await.unwrap();
+            }
+            assert!(matches!(cache.success(ip, "alice".into()).await, Some(LockState::AlreadyLocked)));
+            assert!(cache.success(ip, "bob".into()).await.is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_lock_expires() {
+        let ip = Ipv4Addr::LOCALHOST.into();
+        let cache = FailedLoginsCache::new(FailedLoginsPolicy::new(2, Duration::from_millis(50), FailedLoginsBlock::User));
+        assert!(cache.failed(ip, "alice".into()).await.is_none());
+        assert!(matches!(cache.failed(ip, "alice".into()).await, Some(LockState::MaxFailuresReached)));
+        assert!(matches!(cache.failed(ip, "alice".into()).await, Some(LockState::AlreadyLocked)));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(cache.failed(ip, "alice".into()).await.is_none());
+        assert!(cache.success(ip, "alice".into()).await.is_none());
     }
 }

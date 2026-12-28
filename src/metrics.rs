@@ -113,6 +113,12 @@ pub fn inc_received_bytes(bytes: usize, command: &'static str) {
     FTP_RECEIVED_BYTES.with_label_values(&[command]).inc_by(bytes.try_into().unwrap());
 }
 
+/// The amount of bytes received so far
+#[cfg(all(test, feature = "prometheus"))]
+pub fn received_bytes(command: &'static str) -> u64 {
+    FTP_RECEIVED_BYTES.with_label_values(&[command]).get()
+}
+
 /// Increase the number of file and directory listing transfer attempts
 pub fn inc_transferred(command: &'static str, status: &'static str) {
     #[cfg(feature = "prometheus")]

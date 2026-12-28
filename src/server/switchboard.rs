@@ -22,6 +22,10 @@ impl SwitchboardKey {
     fn new(source: IpAddr, port: u16) -> Self {
         SwitchboardKey { source, port }
     }
+
+    pub fn port(&self) -> u16 {
+        self.port
+    }
 }
 
 impl From<&SocketAddrPair> for SwitchboardKey {
@@ -103,74 +107,60 @@ where
         }
     }
 
-    pub fn unregister_by_connection_pair(&mut self, connection: &SocketAddrPair) {
-        let hash = connection.into();
-
-        self.unregister_by_key(&hash)
-    }
-
-    pub fn unregister_by_key(&mut self, key: &SwitchboardKey) {
-        if self.switchboard.remove(key).is_none() {
-            slog::warn!(self.logger, "Entry already removed? key: {:?}", key);
+    /// Removes the entry of a session. The entry ends when the data connection arrives, and the port can
+    /// then go to another session of the same client. That one must keep it when the first session
+    /// asks for a new port or leaves.
+    pub fn unregister(&mut self, key: &SwitchboardKey, session_arc: &SharedSession<S, U>) {
+        let session = Arc::downgrade(session_arc);
+        if self.switchboard.remove_if(key, |_, owner| owner.ptr_eq(&session)).is_some() {
+            slog::info!(self.logger, "Removed the data port entry {:?}", key);
         }
     }
 
+    /// Returns the session that the data connection is for, and removes its entry.
     #[tracing_attributes::instrument]
-    pub async fn get_session_by_connection_pair(&mut self, connection: &SocketAddrPair) -> Option<SharedSession<S, U>> {
+    pub async fn take_session_by_connection_pair(&mut self, connection: &SocketAddrPair) -> Option<SharedSession<S, U>> {
         let key: SwitchboardKey = connection.into();
 
-        self.switchboard.get(&key).and_then(|entry| entry.value().upgrade())
+        self.switchboard.remove(&key).and_then(|(_, session)| session.upgrade())
     }
 
-    /// Find the next available port within the specified range (inclusive of the upper limit).
-    /// The reserved port is associated with the source ip of the client and the associated session, using a hashmap
-    ///
-    //#[tracing_attributes::instrument]
-    pub async fn reserve(&mut self, session_arc: SharedSession<S, U>) -> Result<u16, SwitchboardError> {
-        let range_size = self.port_range.end() - self.port_range.start();
-
-        let randomized_initial_port = {
+    /// Reserves a port of the range for data connections from `client`. `previous` is what the session had
+    /// reserved before, and is given up. It can get that port again, but only if no other is free, as a
+    /// late connection to it would be taken for the new one.
+    pub async fn reserve(
+        &mut self,
+        session_arc: SharedSession<S, U>,
+        client: IpAddr,
+        previous: Option<SwitchboardKey>,
+    ) -> Result<SwitchboardKey, SwitchboardError> {
+        let offset = {
             let mut data = [0; 2];
             getrandom::fill(&mut data).expect("Error generating random free port to reserve");
             u16::from_ne_bytes(data)
         };
 
-        // Claims the next available listening port
-        // The search starts at randomized_initial_port.
-        // If a port is already claimed, the loop continues to the next port until an available port is found.
-        // The function returns the first available port it finds or an error if no ports are available.
-        let control_ip = {
-            let session = session_arc.lock().await;
-            let control_connection = session
-                .control_connection
-                .expect("BUG: reserve() called on a session with no control_connection details");
-            control_connection.source.ip()
-        };
-        for i in 0..=range_size {
-            let port = self.port_range.start() + ((randomized_initial_port + i) % range_size);
+        for port in ports_from(&self.port_range, offset) {
             slog::debug!(self.logger, "Trying if port {} is available", port);
-            let key = SwitchboardKey::new(control_ip, port);
-
-            match &self.try_and_claim(key.clone(), session_arc.clone()).await {
-                Ok(_) => {
-                    // Remove and disassociate existing passive channels
-                    let mut session = session_arc.lock().await;
-                    if let Some(active_datachan_key) = &session.switchboard_active_datachan
-                        && active_datachan_key != &key
-                    {
-                        slog::info!(self.logger, "Removing stale session data channel {:?}", &active_datachan_key);
-                        self.unregister_by_key(active_datachan_key);
-                    }
-
-                    // Associate the new port with the session,
-                    session.switchboard_active_datachan = Some(key);
-                    return Ok(port);
+            let key = SwitchboardKey::new(client, port);
+            if self.try_and_claim(key.clone(), session_arc.clone()).await.is_ok() {
+                if let Some(previous) = previous
+                    && previous != key
+                {
+                    self.unregister(&previous, &session_arc);
                 }
-                Err(_) => {
-                    slog::debug!(self.logger, "Port entry is occupied (key: {:?}), trying to find a vacant one", &key);
-                    continue;
-                }
+                return Ok(key);
             }
+            slog::debug!(self.logger, "Port entry is occupied (key: {:?}), trying to find a vacant one", &key);
+        }
+
+        // An entry at the previous key may be another session's by now: this session's own entry ends
+        // when its data connection arrives, and then the port is free for others.
+        if let Some(previous) = previous
+            && let Entry::Occupied(entry) = self.switchboard.entry(previous.clone())
+            && entry.get().ptr_eq(&Arc::downgrade(&session_arc))
+        {
+            return Ok(previous);
         }
 
         slog::warn!(self.logger, "Out of tries reserving next free port!");
@@ -178,8 +168,33 @@ where
     }
 }
 
+/// All ports of the range once, starting somewhere in the middle.
+fn ports_from(range: &RangeInclusive<u16>, offset: u16) -> impl Iterator<Item = u16> + use<> {
+    // The range can hold 65536 ports, which is too many to count with a u16.
+    let start = u32::from(*range.start());
+    let len = (u32::from(*range.end()) + 1).saturating_sub(start);
+    (0..len).map(move |i| (start + (u32::from(offset) + i) % len) as u16)
+}
+
 #[derive(Debug, Copy, Clone)]
 pub(crate) struct SocketAddrPair {
     pub source: SocketAddr,
     pub destination: SocketAddr,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ports_from;
+
+    #[test]
+    fn every_port_of_the_range_is_tried_once() {
+        for (range, offsets) in [(5000..=5000, 0..=3), (5000..=5003, 0..=9), (65_530..=65_535, 65_530..=65_535)] {
+            for offset in offsets {
+                let mut ports: Vec<_> = ports_from(&range, offset).collect();
+                ports.sort_unstable();
+                assert_eq!(ports, range.clone().collect::<Vec<_>>(), "offset {offset}");
+            }
+        }
+        assert_eq!(ports_from(&(0..=u16::MAX), u16::MAX).count(), 65_536);
+    }
 }

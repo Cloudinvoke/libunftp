@@ -9,7 +9,7 @@ use crate::{
         controlchan::{
             Reply, ReplyCode,
             error::ControlChanError,
-            handler::{CommandContext, CommandHandler},
+            handler::{CommandContext, CommandHandler, follow_up},
         },
     },
     storage::{Metadata, StorageBackend},
@@ -17,7 +17,6 @@ use crate::{
 use async_trait::async_trait;
 use std::{path::PathBuf, sync::Arc};
 use time::{format_description::FormatItem, macros::format_description};
-use tokio::sync::mpsc::Sender;
 
 const RFC3659_TIME: &[FormatItem<'_>] = format_description!("[year][month][day][hour][minute][second]");
 
@@ -41,59 +40,33 @@ where
 {
     #[tracing_attributes::instrument]
     async fn handle(&self, args: CommandContext<Storage, User>) -> Result<Reply, ControlChanError> {
-        let session = args.session.lock().await;
-        let user = session.user.clone();
-        let storage = Arc::clone(&session.storage);
-        let path = session.cwd.join(self.path.clone());
-        let tx_success: Sender<ControlChanMsg> = args.tx_control_chan.clone();
-        let tx_fail: Sender<ControlChanMsg> = args.tx_control_chan.clone();
-        let logger = args.logger;
-
-        tokio::spawn(async move {
-            match storage.metadata((*user).as_ref().unwrap(), &path).await {
-                Ok(metadata) => {
-                    let modification_time = match metadata.modified() {
-                        Ok(v) => Some(v),
-                        Err(err) => {
-                            slog::warn!(
-                                logger,
-                                "MDTM: Could not get the modified time from the fetched metadata for path {:?}: {}",
-                                path,
-                                err
-                            );
-                            if let Err(err) = tx_fail.send(ControlChanMsg::StorageError(err)).await {
-                                slog::warn!(logger, "MDTM: Could not send internal message to notify of MDTM failure: {}", err);
-                            };
-                            None
-                        }
-                    };
-
-                    if let Some(mtime) = modification_time {
-                        let formatted = super::utc_from_system_time(mtime).and_then(|mtime| mtime.format(RFC3659_TIME).ok());
-                        let reply = match formatted {
-                            Some(mtime) => {
-                                slog::info!(logger, "MDTM: Successfully fetched modification time for path {:?}", path);
-                                Reply::new(ReplyCode::FileStatus, mtime)
-                            }
-                            None => {
-                                slog::warn!(logger, "MDTM: could not format modification time for path {:?}", path);
-                                // RFC 3659 section 3.2: when modification time information is
-                                // unavailable for the named entity, a 550 reply should be sent.
-                                Reply::new(ReplyCode::FileError, "Modification time is out of range")
-                            }
-                        };
-                        if let Err(err) = tx_success.send(ControlChanMsg::CommandChannelReply(reply)).await {
-                            slog::warn!(logger, "MDTM: Could not send internal message to notify of MDTM result: {}", err);
-                        }
-                    }
-                }
-                Err(err) => {
-                    if let Err(err) = tx_fail.send(ControlChanMsg::StorageError(err)).await {
-                        slog::warn!(logger, "{}", err);
-                    }
-                }
+        let (user, storage, path) = {
+            let session = args.session.lock().await;
+            (session.user.clone(), Arc::clone(&session.storage), session.cwd.join(&self.path))
+        };
+        let mtime = match storage
+            .metadata((*user).as_ref().unwrap(), &path)
+            .await
+            .and_then(|metadata| metadata.modified())
+        {
+            Ok(mtime) => mtime,
+            Err(err) => {
+                slog::warn!(args.logger, "MDTM: Could not get the modified time of {:?}: {}", path, err);
+                follow_up(&args.tx_follow_up, ControlChanMsg::StorageError(err))?;
+                return Ok(Reply::none());
             }
-        });
-        Ok(Reply::none())
+        };
+        match super::utc_from_system_time(mtime).and_then(|mtime| mtime.format(RFC3659_TIME).ok()) {
+            Some(mtime) => {
+                slog::info!(args.logger, "MDTM: Successfully fetched modification time for path {:?}", path);
+                Ok(Reply::new(ReplyCode::FileStatus, mtime))
+            }
+            None => {
+                slog::warn!(args.logger, "MDTM: could not format modification time for path {:?}", path);
+                // RFC 3659 section 3.2: when modification time information is
+                // unavailable for the named entity, a 550 reply should be sent.
+                Ok(Reply::new(ReplyCode::FileError, "Modification time is out of range"))
+            }
+        }
     }
 }
