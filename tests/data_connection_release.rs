@@ -60,6 +60,21 @@ impl Client {
         self.expect(&format!("PORT 127,0,0,1,{},{}", port / 256, port % 256), "200 ").await;
         in_time(listener.accept()).await.unwrap().0
     }
+
+    /// Opens a data connection with EPSV. The server has taken it into use when this returns.
+    async fn open_passive_data_connection(&mut self) -> TcpStream {
+        let reply = self.expect("EPSV", "229 ").await;
+        let port: u16 = reply.split('|').nth(3).unwrap().parse().unwrap();
+        let data = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        // Connecting succeeds before the server accepts the connection. It closes the port after that.
+        in_time(async {
+            while TcpStream::connect(("127.0.0.1", port)).await.is_ok() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await;
+        data
+    }
 }
 
 async fn start() -> TestServer {
@@ -107,6 +122,24 @@ async fn an_unused_data_connection_closes_when_the_control_connection_is_lost() 
     let server = start().await;
     let mut client = Client::log_in(&server).await;
     let unused = client.open_data_connection().await;
+    drop(client);
+    assert_closed_by_server(unused).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_unused_passive_data_connection_closes_after_quit() {
+    let server = start().await;
+    let mut client = Client::log_in(&server).await;
+    let unused = client.open_passive_data_connection().await;
+    client.expect("QUIT", "221 ").await;
+    assert_closed_by_server(unused).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_unused_passive_data_connection_closes_when_the_control_connection_is_lost() {
+    let server = start().await;
+    let mut client = Client::log_in(&server).await;
+    let unused = client.open_passive_data_connection().await;
     drop(client);
     assert_closed_by_server(unused).await;
 }
