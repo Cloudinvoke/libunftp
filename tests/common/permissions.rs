@@ -34,6 +34,7 @@ impl UserDetailProvider for Provider {
             "read" => StoragePermissions::all() - StoragePermissions::WRITE_OPS,
             "write" => StoragePermissions::WRITE_OPS,
             "list" => StoragePermissions::LIST,
+            "download" => StoragePermissions::GET,
             "none" => StoragePermissions::empty(),
             _ => StoragePermissions::all(),
         };

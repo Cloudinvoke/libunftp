@@ -92,7 +92,9 @@ async fn failed_download_discards_the_offset() {
     let mut client = Client::login(&server).await;
 
     client.rest(4).await;
-    let (reply, _) = client.retrieve("missing").await;
+    // RETR refuses a missing file before the transfer starts, which must use up the offset too.
+    let _data = client.passive().await;
+    let reply = client.send("RETR missing").await;
     assert!(reply.starts_with("550 "), "{reply}");
 
     let (reply, content) = client.retrieve("file").await;

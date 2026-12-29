@@ -262,6 +262,21 @@ where
         self.failed_logins = failed_logins;
         self
     }
+
+    // Ends the data connection without a transfer. The next transfer command then needs a new one, as
+    // it does after a transfer.
+    pub(crate) async fn close_data_channel(&mut self) {
+        // If the client is not connected yet, close the port too, and not only when it asks for the next
+        // data connection, so that a late connection is refused. The callers have not sent a 150 reply,
+        // so there is no transfer waiting to be completed.
+        self.cancel_awaited_data_connection().await;
+        // If it is, the data loop has the receivers, and ends on this signal.
+        self.data_cmd_tx = None;
+        if let Some(tx) = self.data_abort_tx.take() {
+            // This only fails if the data loop has ended already, as nothing else was sent before.
+            let _ = tx.try_send(());
+        }
+    }
 }
 
 impl<Storage, User> Drop for Session<Storage, User>
