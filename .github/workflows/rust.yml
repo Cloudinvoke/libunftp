@@ -15,7 +15,16 @@ on:
 jobs:
 
   interop:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: interop
+            runner: ubuntu-latest
+          - name: interop-arm
+            runner: ubuntu-24.04-arm
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     env:
       RUSTFLAGS: -Dwarnings
