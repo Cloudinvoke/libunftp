@@ -26,7 +26,7 @@ Every test is ignored by default. `cargo test --workspace` compiles the suite
 but launches no client binaries. An explicit run fails clearly if a required
 executable is missing; it never silently reduces coverage. The `interop` job
 in `.github/workflows/rust.yml` installs and prints the client versions, then
-runs the suite on Ubuntu for PRs and pushes to master.
+runs the suite on Ubuntu x64 and ARM64 for PRs and pushes to master.
 
 Executables normally come from PATH. To select a specific build, set
 `UNFTP_INTEROP_CURL`, `UNFTP_INTEROP_LFTP`, `UNFTP_INTEROP_WGET`,
@@ -56,6 +56,7 @@ feature, which is enabled by default.
 | `lftp_and_wget_implicit_tls` | lftp `ftps://` and wget `--ftps-implicit` downloads with TLS 1.2 and TLS 1.3, optional reuse | Checks the handshake and data protection of two more TLS client implementations. Reuse is optional because of the wget limitation below. |
 | `curl_epsv_through_tcp6_proxy` | IPv6 control and EPSV data connections through relays that send PROXY v1 TCP6 headers to libunftp over IPv4 | Verifies a real IPv6 client can follow the 229 reply through the proxy and receive the exact file bytes and a 226 completion reply. |
 | `python_pam_authentication` | Plain FTP and FTPS: wrong password, unknown user, locked/expired account, and required password change (530); same-connection recovery (230); denied unauthenticated download; listing, upload and exact-byte downloads (226) | Verifies both PAM authentication and account policy, transaction cleanup after rejection, and transfer permissions through a real client. Runs in the dedicated PAM CI job with the fixture below. |
+| `python_shared_home` | Two live sessions in one home. A write-only publisher stages, appends and renames a binary file while a read-only client checks SIZE and RETR. | The reader must see the original until rename and the complete replacement afterwards. A denied append and a denied download (550) leave the bytes intact and both sessions usable. |
 | `python_storage_permissions` | Read-only, write-only, listing-only and denied users; append, REST upload, rename, metadata and home confinement | Checks exact bytes, 550 rejection and continued control-channel usability; internal metadata must not require STAT. |
 | `python_commands` | Plain/TLS upload, append, REST download, upload after a failed REST download, LIST/MLSD/MLST/NLST, rename, delete, MKD/RMD, SIZE/MDTM, active/passive; CCC with clear data | Exercises a full filesystem lifecycle and Python's strict TLS `unwrap()`. Checks that `mkd()` returns the new path from the quoted 257 reply and that embedded quotes round-trip through both MKD and PWD on Unix, listing names, MLST framing and missing-path rejection, size, resumed bytes, that a failed transfer uses up its REST offset, and post-CCC PBSZ/PROT (503) and AUTH TLS (534). |
 | `python_symlink_transfers` | APPE, RETR, SIZE and MDTM through filesystem symlinks (Unix) | APPE must use the target's size to preserve all existing bytes. RETR through both names must return the original bytes plus the append, SIZE and MDTM must describe the target, and both metadata commands must reply 550 for dangling links or targets outside the root. |
