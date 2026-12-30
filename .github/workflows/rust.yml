@@ -15,7 +15,17 @@ on:
 jobs:
 
   interop:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: interop
+            runner: ubuntu-latest
+          - name: interop-arm
+            # The curl 8.5 client on 24.04 ARM crashes during active CCC.
+            runner: ubuntu-26.04-arm
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     env:
       RUSTFLAGS: -Dwarnings

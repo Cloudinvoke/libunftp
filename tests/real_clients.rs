@@ -740,6 +740,24 @@ async fn plain_clients_and_wget_restart() {
     assert_eq!(std::fs::read(destination).unwrap(), CONTENT.as_bytes());
 }
 
+// A sync client can stay connected while a different account publishes a replacement.
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires Python 3 with ftplib"]
+async fn python_shared_home() {
+    let server = common::permissions::server().await;
+    run(
+        "python3",
+        &[
+            "-I",
+            "-c",
+            include_str!("real_clients/shared_home.py"),
+            &server.addr.ip().to_string(),
+            &server.addr.port().to_string(),
+        ],
+    )
+    .await;
+}
+
 // A real client must keep its control connection synchronized after denied transfers.
 #[tokio::test(flavor = "current_thread")]
 #[ignore = "requires Python 3"]
